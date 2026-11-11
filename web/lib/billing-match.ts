@@ -51,18 +51,21 @@ function ensureTables(): Promise<void> {
   return ready;
 }
 
+/** Returns true when a row was written, false when that ref was already recorded. */
 async function recordUnmatched(p: {
   source: "mpesa" | "onchain" | "minisend";
   ref: string;
   amount: number;
   payer?: string;
   note?: string;
-}): Promise<void> {
+}): Promise<boolean> {
   await ensureTables();
-  await sql`
+  const rows = (await sql`
     insert into unmatched_payments (source, ref, amount, payer, note)
     values (${p.source}, ${p.ref}, ${p.amount}, ${p.payer ?? null}, ${p.note ?? null})
-    on conflict (ref) do nothing`;
+    on conflict (ref) do nothing
+    returning id`) as unknown[];
+  return rows.length > 0;
 }
 
 /** Pending intents outrank expired ones: a recycled amount must never pay an old ghost. */
@@ -122,8 +125,10 @@ const TRANSFER = parseAbiItem(
  * getLogs window per request and chunks per run. Avalanche's PUBLIC mainnet RPC rejects
  * any range over 100 blocks (measured 2026-11-05; Fuji's allowed 1000), and lib/rpc.ts
  * defaults to that endpoint — so 100 is the only window that works everywhere. 40 chunks
- * = 4,000 blocks per run, comfortably more than an hour of C-Chain blocks, so the hourly
- * cron keeps up; a provider RPC (AVALANCHE_RPC_URL) just makes each run cheaper.
+ * = 4,000 blocks per run, roughly an hour or two of C-Chain blocks. The cron is DAILY
+ * (vercel.json), so on the public RPC this watcher cannot keep up by itself: it relies
+ * on "Check again" presses to advance, and falls behind without them. Before switching
+ * the watcher on, point AVALANCHE_RPC_URL at a provider and raise these two numbers.
  */
 const CHUNK_BLOCKS = 100n;
 const MAX_CHUNKS = 40;
@@ -231,76 +236,298 @@ async function scan(): Promise<ScanResult> {
 
 /* ------------------------------------------------------------------ MiniSend */
 
+/** MiniSend's documented tolerance: amount_matched flips at more than $0.01 either way. */
+const MINISEND_TOLERANCE_USDC = 0.01;
+
+export type MinisendPaid = "full" | "over" | "short" | "unknown";
+
+/**
+ * The one place that decides whether a MiniSend payment covered its session.
+ *
+ * Numbers first: received vs requested, with MiniSend's own $0.01 tolerance. Without a
+ * received figure (MiniSend documents it as optional, and an M-Pesa pay-in has no
+ * on-chain deposit to measure) the signed `checkout.completed` itself is the evidence —
+ * it is MiniSend saying the session was paid — unless MiniSend explicitly reports
+ * `amount_matched: false`, which without numbers cannot be judged and is never credited.
+ */
+export function minisendPaid(
+  e: Pick<CheckoutEvent, "amount_usdc" | "amount_expected_usdc" | "amount_received_usdc" | "amount_matched">
+): MinisendPaid {
+  const expected = e.amount_expected_usdc ?? e.amount_usdc;
+  const received = e.amount_received_usdc;
+  if (typeof expected === "number" && typeof received === "number") {
+    if (received < expected - MINISEND_TOLERANCE_USDC) return "short";
+    if (received > expected + MINISEND_TOLERANCE_USDC) return "over";
+    return "full";
+  }
+  return e.amount_matched === false ? "unknown" : "full";
+}
+
+type MinisendHit = { code: string; status: string; matched_ref: string | null; price: string | null };
+
+/**
+ * The status sweep may have flagged a session before its webhook landed. Once the
+ * webhook has spoken (credit granted, or a precise row of its own), the vaguer
+ * "completed, no webhook yet" row is done with.
+ */
+async function supersedeStatusRow(sessionId: string): Promise<void> {
+  await sql`update unmatched_payments set resolved = true
+            where ref = ${`minisend-status:${sessionId}`} and resolved = false`;
+}
+
+async function findMinisendIntent(e: CheckoutEvent): Promise<MinisendHit | null> {
+  const bySession = (await sql`
+    select code, status, matched_ref, round(unique_amount, 2)::text as price
+    from payment_intents where minisend_session_id = ${e.session_id} limit 1`) as MinisendHit[];
+  if (bySession[0]) return bySession[0];
+  if (!e.external_id) return null;
+  const byCode = (await sql`
+    select code, status, matched_ref, round(unique_amount, 2)::text as price
+    from payment_intents where upper(code) = ${e.external_id.trim().toUpperCase()} limit 1`) as MinisendHit[];
+  return byCode[0] ?? null;
+}
+
 /**
  * A `checkout.completed` webhook (already signature-verified by the route). Matched by
- * OUR session id first; the echoed external_id is only a fallback for an intent whose
- * session write was lost. A short payment — MiniSend's own `amount_matched: false`,
- * or received < expected — is never credited: it lands in unmatched_payments with
- * the session as the ref, which also keeps webhook retries idempotent.
+ * OUR session id first; the echoed external_id is the fallback for an earlier session of
+ * the same intent (a re-minted link overwrites the stored id). Credit is granted only
+ * when the payment covered the session AND the session was priced at least at the
+ * intent's price; an overpayment is credited and also flagged, so the difference can be
+ * settled by hand. Everything else lands in unmatched_payments, never guessed at.
  */
 export async function matchBillingMinisend(e: CheckoutEvent): Promise<boolean> {
   await ensureTables();
+  const paid = minisendPaid(e);
   const expected = e.amount_expected_usdc ?? e.amount_usdc ?? null;
-  const received = e.amount_received_usdc ?? e.amount_usdc ?? null;
-  const short =
-    e.amount_matched === false ||
-    (expected !== null && received !== null && received + 1e-9 < expected);
+  const received = e.amount_received_usdc ?? null;
   // What the receipt line shows: the M-Pesa payout code when settling to KES, else the tx.
   const ref = e.receipt || e.deposit_tx_hash || e.session_id;
 
-  const bySession = (await sql`
-    select code, status from payment_intents where minisend_session_id = ${e.session_id} limit 1`) as Array<{
-    code: string;
-    status: string;
-  }>;
-  let hit = bySession[0] ?? null;
-  if (!hit && e.external_id) {
-    const byCode = (await sql`
-      select code, status from payment_intents
-      where upper(code) = ${e.external_id.trim().toUpperCase()} limit 1`) as typeof bySession;
-    hit = byCode[0] ?? null;
-  }
+  let hit = await findMinisendIntent(e);
 
-  if (hit && !short) {
-    if (hit.status === "confirmed") return true; // a redelivery — already granted
+  // A session of ours is always priced at the intent's price; anything cheaper that
+  // carries our reference (a hand-made payment link, say) must not buy a credit.
+  const price = hit?.price != null ? Number(hit.price) : null;
+  const underpriced =
+    price !== null && expected !== null && expected < price - MINISEND_TOLERANCE_USDC;
+
+  const park = async (extra: string | null) => {
+    await recordUnmatched({
+      source: "minisend",
+      ref: `minisend:${e.session_id}`,
+      amount: received ?? expected ?? 0,
+      payer: e.deposit_chain,
+      note: [
+        hit ? `intent ${hit.code}` : `no intent for session (external_id: ${e.external_id ?? "none"})`,
+        extra,
+      ]
+        .filter(Boolean)
+        .join("; "),
+    });
+    await supersedeStatusRow(e.session_id);
+  };
+
+  /**
+   * What follows a granted credit. Idempotent and re-run on every redelivery of the
+   * same payment, so a write that failed the first time is repaired by MiniSend's retry
+   * instead of being lost behind the "already confirmed" short-circuit.
+   */
+  const afterCredit = async () => {
+    await supersedeStatusRow(e.session_id);
+    if (paid === "over") {
+      await park(`credit granted; overpaid: received ${received} of ${expected} USDC`);
+    }
+  };
+
+  /**
+   * An intent that is already confirmed, seen again. The same payment — this webhook
+   * redelivered, or a hand confirmation that named this session — is a no-op. Otherwise
+   * it may be a second payment, or the same one confirmed by hand without a reference;
+   * that cannot be told apart here, so the row says so instead of asserting either.
+   */
+  const alreadyConfirmed = async (h: MinisendHit): Promise<boolean> => {
+    const by = h.matched_ref ?? "";
+    if (by === ref || by.includes(e.session_id)) {
+      await afterCredit();
+      return true;
+    }
+    await park(
+      `intent was already confirmed (${by ? `ref ${by}` : "by hand, no reference"}) before this MiniSend payment was processed — ` +
+        `if that confirmation was for this same payment, resolve this row; if not, this is a second payment to refund or credit`
+    );
+    return false;
+  };
+
+  if (hit && (paid === "full" || paid === "over") && !underpriced) {
+    if (hit.status === "confirmed") return alreadyConfirmed(hit);
     const confirmed = await confirmPaymentIntent(hit.code, ref);
-    if (confirmed) return true;
+    if (confirmed) {
+      await afterCredit();
+      return true;
+    }
+    // Lost a race. Usually it is this same event delivered twice at once (MiniSend
+    // resends after a slow reply), so look again before calling it a second payment.
+    hit = (await findMinisendIntent(e)) ?? hit;
+    if (hit.status === "confirmed") return alreadyConfirmed(hit);
   }
 
-  await recordUnmatched({
-    source: "minisend",
-    ref: `minisend:${e.session_id}`,
-    amount: received ?? 0,
-    payer: e.deposit_chain,
-    note: [
-      hit ? `intent ${hit.code}` : `no intent for session (external_id: ${e.external_id ?? "none"})`,
-      short ? `short: received ${received} of ${expected} USDC` : null,
-    ]
-      .filter(Boolean)
-      .join("; "),
-  });
+  await park(
+    paid === "short"
+      ? `short: received ${received} of ${expected} USDC`
+      : paid === "unknown"
+        ? `MiniSend reports amount_matched: false with no received amount — check the session in the MiniSend dashboard`
+        : underpriced
+          ? `session priced ${expected} USDC, below the intent's ${price}`
+          : hit
+            ? `intent is ${hit.status} and could not be confirmed`
+            : null
+  );
   return false;
 }
 
 /**
- * "Check again" for the MiniSend rail: ask MiniSend's public status endpoint about the
- * business's recent sessions, in case the webhook never arrived. `completed` on that
- * endpoint means paid in full and settled, so it confirms directly.
+ * Trouble MiniSend reports after money moved. `checkout.failed`: the payer's money
+ * arrived but the payout did not complete, and no `checkout.completed` was sent — so no
+ * credit exists and the payer must not be asked to pay again. `settlement.*`: these
+ * follow a completed checkout (the credit, if any, already stands) and concern funds
+ * held up on MiniSend's side. Nothing is granted or retried from here; the row exists so
+ * a human can chase MiniSend support with the session id.
  */
-export async function recheckMinisendIntent(orgId: string): Promise<boolean> {
-  if (!minisendEnabled()) return false;
+export async function noteMinisendProblem(e: CheckoutEvent): Promise<void> {
+  await ensureTables();
+  const hit = await findMinisendIntent(e);
+  await recordUnmatched({
+    source: "minisend",
+    ref: `minisend-${e.event}:${e.session_id}`,
+    amount: e.amount_received_usdc ?? e.amount_usdc ?? 0,
+    payer: e.deposit_chain,
+    note: [
+      hit ? `intent ${hit.code}` : `no intent for session (external_id: ${e.external_id ?? "none"})`,
+      e.event === "checkout.failed"
+        ? "checkout.failed: the payer may have paid but the payout did not complete — check the session with MiniSend before asking them to pay again"
+        : `${e.event}: settlement problem after a completed checkout — the business's credit is unaffected; the funds are held at MiniSend, follow up with their support`,
+    ].join("; "),
+  });
+  if (e.event === "checkout.failed") await supersedeStatusRow(e.session_id);
+}
+
+/** Give the webhook (and its first retries: 30s, 2m, 8m) time to land before flagging. */
+const STATUS_GRACE_MS = 15 * 60 * 1000;
+
+/**
+ * Look at MiniSend's public status endpoint for open sessions, in case a webhook never
+ * arrived. This NEVER grants credit: that endpoint reports the requested amount and
+ * "completed" (the payout finished), not what was received, so only the signed webhook
+ * can prove a payment covered its session. A session that finished (or failed) while
+ * its intent is still open becomes ONE review row for /admin/billing — and only when no
+ * webhook for that session has already left a row of its own.
+ */
+async function flagFinishedSessions(
+  rows: Array<{ code: string; minisend_session_id: string }>
+): Promise<number> {
+  const check = async (r: { code: string; minisend_session_id: string }): Promise<boolean> => {
+    const id = r.minisend_session_id;
+    const s = await getCheckoutSession(id).catch(() => null);
+    if (!s || (s.status !== "completed" && s.status !== "failed")) return false;
+    if (s.status === "completed" && s.completedAt) {
+      const age = Date.now() - Date.parse(s.completedAt);
+      if (Number.isFinite(age) && age < STATUS_GRACE_MS) return false;
+    }
+    const seen = (await sql`
+      select 1 from unmatched_payments
+      where ref in (${`minisend:${id}`}, ${`minisend-checkout.failed:${id}`}, ${`minisend-status:${id}`})
+      limit 1`) as unknown[];
+    if (seen.length > 0) return false;
+    return recordUnmatched({
+      source: "minisend",
+      ref: `minisend-status:${id}`,
+      amount: s.amountUsdc,
+      note:
+        s.status === "completed"
+          ? `intent ${r.code}: MiniSend reports the session completed (requested ${s.amountUsdc} USDC; amount received not known here) and no webhook has been processed for it — check the amount in the MiniSend dashboard, then confirm the intent with this ref pasted in`
+          : `intent ${r.code}: MiniSend reports the session failed — the payer may have paid; check with MiniSend before asking them to pay again`,
+    });
+  };
+  // A few at a time: 20 sessions one after another at a 10s timeout each could outlive
+  // the function, and MiniSend rate-limits the status endpoint per IP.
+  let flagged = 0;
+  for (let i = 0; i < rows.length; i += 5) {
+    const results = await Promise.all(rows.slice(i, i + 5).map((r) => check(r).catch(() => false)));
+    flagged += results.filter(Boolean).length;
+  }
+  return flagged;
+}
+
+// "Check again" is an open endpoint and MiniSend rate-limits its status API per IP:
+// one look per business per 30s per instance is plenty for a human pressing a button.
+const lastStatusCheck = new Map<string, number>();
+
+/** "Check again" for one business — see flagFinishedSessions. Returns rows flagged. */
+export async function recheckMinisendIntent(orgId: string): Promise<number> {
+  if (!minisendEnabled()) return 0;
+  const last = lastStatusCheck.get(orgId) ?? 0;
+  if (Date.now() - last < 30_000) return 0;
+  if (lastStatusCheck.size > 5000) lastStatusCheck.clear();
+  lastStatusCheck.set(orgId, Date.now());
+  await ensureTables();
   const rows = (await sql`
     select code, minisend_session_id from payment_intents
     where org_id = ${orgId} and status in ('pending', 'expired')
       and minisend_session_id is not null
     order by created_at desc limit 3`) as Array<{ code: string; minisend_session_id: string }>;
-  for (const r of rows) {
-    const s = await getCheckoutSession(r.minisend_session_id).catch(() => null);
-    if (s?.status !== "completed") continue;
-    const confirmed = await confirmPaymentIntent(r.code, s.settlementReceipt ?? s.sessionId);
-    if (confirmed) return true;
+  return flagFinishedSessions(rows);
+}
+
+/**
+ * The cron backstop across every business (daily — see vercel.json): open intents from
+ * the last 3 days that hold a session nobody has flagged yet, oldest first so a busy
+ * week cannot starve an old one.
+ */
+export async function sweepMinisendSessions(): Promise<number> {
+  if (!minisendEnabled()) return 0;
+  await ensureTables();
+  const rows = (await sql`
+    select p.code, p.minisend_session_id from payment_intents p
+    where p.status in ('pending', 'expired') and p.minisend_session_id is not null
+      and p.created_at > now() - interval '3 days'
+      and not exists (
+        select 1 from unmatched_payments u
+        where u.ref in ('minisend:' || p.minisend_session_id,
+                        'minisend-checkout.failed:' || p.minisend_session_id,
+                        'minisend-status:' || p.minisend_session_id))
+    order by p.created_at asc limit 20`) as Array<{ code: string; minisend_session_id: string }>;
+  return flagFinishedSessions(rows);
+}
+
+/**
+ * Marks a business's billing status as "payment seen, being confirmed" when an
+ * unresolved MiniSend row names one of its unconfirmed intents — open OR expired, since
+ * a 24-hour intent can lapse long before a human gets to the row — so the panel can
+ * stop inviting a second payment while the first is sorted out.
+ */
+export async function withPaymentReview<T extends { paymentReview?: { code: string } }>(
+  status: T,
+  orgId: string
+): Promise<T> {
+  try {
+    await ensureTables();
+    // Intent codes are [A-Z0-9-] only, so they are safe inside a LIKE pattern.
+    const rows = (await sql`
+      select p.code from payment_intents p
+      where p.org_id = ${orgId} and p.status in ('pending', 'expired')
+        and exists (
+          select 1 from unmatched_payments u
+          where u.resolved = false and u.source = 'minisend'
+            and (u.note = 'intent ' || p.code
+              or u.note like 'intent ' || p.code || ';%'
+              or u.note like 'intent ' || p.code || ':%'))
+      order by p.created_at desc limit 1`) as Array<{ code: string }>;
+    if (rows[0]) status.paymentReview = { code: rows[0].code };
+  } catch (err) {
+    // A hint, not a gate: billing status must still load if this lookup fails.
+    console.error("[billing] payment-review lookup", err);
   }
-  return false;
+  return status;
 }
 
 /* ------------------------------------------------------------ admin helpers */
