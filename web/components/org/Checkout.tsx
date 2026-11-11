@@ -34,6 +34,8 @@ export interface BillingView {
   receipts: IntentView[];
   /** Which payment rails the server has switched on. */
   rails: { minisend: boolean };
+  /** A payment for one of this business's checkouts was seen and is being confirmed. */
+  paymentReview?: { code: string };
 }
 
 export interface IntentView {
@@ -131,6 +133,16 @@ export function CheckoutPanel({
   const [copied, setCopied] = useState(false);
   const { success, error: toastError } = useToast();
   const intent = billing.pendingIntent;
+  // "A payment was seen" outlives the 24h checkout it was made on, so it hangs off the
+  // business, not the open intent. The payer can dismiss it: the flag can also be
+  // raised by someone else's stray payment on their link, and must not lock them out.
+  const [reviewDismissed, setReviewDismissed] = useState(false);
+  const reviewCode = reviewDismissed ? null : (billing.paymentReview?.code ?? null);
+
+  // An error belongs to the checkout it happened on.
+  useEffect(() => {
+    setError(null);
+  }, [intent?.code]);
 
   // While a checkout is open, watch for the payment landing (webhook or concierge).
   useEffect(() => {
@@ -159,9 +171,16 @@ export function CheckoutPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orgId: String(orgId), ...auth }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; intent?: IntentView };
       if (!res.ok) throw new Error(json.error ?? "Could not open a checkout");
       await onRefresh();
+      // The checkout opened but MiniSend gave no link (down or slow): say so, or the
+      // "fresh link" button looks like it did nothing.
+      if (billing.rails.minisend && json.intent && !json.intent.checkoutUrl) {
+        throw new Error(
+          "The payment link isn't available right now. You can pay manually with the details shown, or try again in a few minutes."
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not open a checkout";
       setError(msg);
@@ -182,7 +201,12 @@ export function CheckoutPanel({
     }
   }
 
-  /** "Check again": kick the on-chain watcher and the MiniSend status check, then pull fresh status. */
+  /**
+   * "Check again": kick the on-chain watcher and the MiniSend status check, then pull
+   * fresh status. For MiniSend this cannot unlock anything by itself — credit comes only
+   * from MiniSend's signed notification — but it picks up one that has landed since, and
+   * a finished session with no notification gets flagged for us to confirm.
+   */
   async function recheck() {
     try {
       await fetch("/api/billing/recheck", {
@@ -211,6 +235,12 @@ export function CheckoutPanel({
     );
   }
 
+  const supportLink = (
+    <a href={`mailto:${CONTACT.email}`} className="underline underline-offset-2">
+      {CONTACT.email}
+    </a>
+  );
+
   const paidMsg = intent
     ? `Hi! I've paid KES ${intent.amountKes} for a Tangaza campaign credit — reference ${intent.code}.`
     : "";
@@ -223,9 +253,11 @@ export function CheckoutPanel({
             Campaign {billing.campaignsCreated + 1}
           </p>
           <h2 className="mt-1 text-lg font-bold leading-snug sm:text-xl">
-            {intent
-              ? "Pay to unlock your next campaign"
-              : billing.paymentRequired
+            {reviewCode
+              ? "We're confirming your payment"
+              : intent
+                ? "Pay to unlock your next campaign"
+                : billing.paymentRequired
                 ? "Your next campaign needs a credit"
                 : "Campaign credits"}
           </h2>
@@ -246,7 +278,25 @@ export function CheckoutPanel({
         ) : null}
       </div>
 
-      {intent ? (
+      {reviewCode ? (
+        <div role="status" aria-live="polite" className="rounded-xl border border-ink-700 bg-ink-900/40 p-4">
+          <p className="text-sm font-semibold">We&rsquo;ve seen a payment for this checkout</p>
+          <p className="mt-2 text-xs leading-relaxed text-mist-500">
+            We&rsquo;re confirming it now, so please don&rsquo;t pay again. This unlocks as soon
+            as it&rsquo;s confirmed. Your reference is{" "}
+            <code className="font-bold text-crimson-300">{reviewCode}</code> — quote it if you
+            write to us at {supportLink}.
+          </p>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <Button type="button" variant="ghost" onClick={() => void recheck()}>
+              Check again
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setReviewDismissed(true)}>
+              I haven&rsquo;t paid — show payment options
+            </Button>
+          </div>
+        </div>
+      ) : intent ? (
         <>
           {intent.checkoutUrl ? (
             <div className="rounded-xl border border-crimson-500/30 bg-crimson-500/5 p-4">
@@ -287,15 +337,21 @@ export function CheckoutPanel({
               </div>
               <p className="mt-3 text-xs leading-relaxed text-mist-500">
                 {billing.rails.minisend
-                  ? "Your payment link has expired — get a fresh one below, or pay manually."
-                  : (instructions ??
-                    "We'll send the M-Pesa payment details on WhatsApp — tap “I’ve paid / get details” below.")}{" "}
+                  ? "The payment link isn't available right now — get a fresh one below, or pay manually. "
+                  : ""}
+                {instructions ??
+                  (CONTACT.whatsapp ? (
+                    "We'll send the M-Pesa payment details on WhatsApp — tap “I’ve paid / get details” below."
+                  ) : (
+                    <>Email {supportLink} with your reference and we&rsquo;ll send the M-Pesa payment details.</>
+                  ))}{" "}
                 The exact amount matters: it's how your payment finds you. Valid until{" "}
                 {fmtWhen(intent.expiresAt)}.
               </p>
             </div>
           )}
 
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             {billing.rails.minisend && !intent.checkoutUrl ? (
               <Button type="button" onClick={start} disabled={starting || !account}>
@@ -317,9 +373,15 @@ export function CheckoutPanel({
             </Button>
           </div>
           <p className="text-xs text-mist-500">
-            {intent.checkoutUrl
-              ? "Once you've paid, this unlocks itself — usually within a minute. If it doesn't, tap Check again."
-              : "Once the payment lands it’s matched to your reference or exact amount and this unlocks itself — usually within minutes."}
+            {intent.checkoutUrl ? (
+              <>
+                Once you&rsquo;ve paid, this unlocks itself — usually within a minute. If it
+                hasn&rsquo;t after a few minutes, write to {supportLink} with your reference;
+                please don&rsquo;t pay twice.
+              </>
+            ) : (
+              "Once the payment lands it’s matched to your reference or exact amount and this unlocks itself — usually within minutes."
+            )}
           </p>
         </>
       ) : billing.nextPriceKes !== null ? (
