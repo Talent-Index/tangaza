@@ -101,22 +101,10 @@ export function BusinessLogoSettings({
     <section className="rounded-xl border border-ink-700 bg-ink-850/60 p-4 sm:p-5">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
         {current ? (
-          <div className="relative size-28 shrink-0">
-            <BusinessLogo
-              src={current}
-              className="size-28 rounded-xl border border-ink-600 bg-white object-cover"
-            />
-            {canEdit ? (
-              <button
-                type="button"
-                onClick={() => void remove()}
-                disabled={busy}
-                className="absolute -right-2 -top-2 rounded-full border border-ink-600 bg-ink-850 px-2 py-1 text-xs text-mist-300 hover:text-white disabled:opacity-50"
-              >
-                Remove
-              </button>
-            ) : null}
-          </div>
+          <BusinessLogo
+            src={current}
+            className="size-28 shrink-0 rounded-xl border border-ink-600 bg-white object-cover"
+          />
         ) : (
           <div
             role="button"
@@ -166,14 +154,24 @@ export function BusinessLogoSettings({
           </p>
           <p className="mt-2 text-[11px] text-mist-600">JPEG, PNG or WebP, up to 2 MB.</p>
           {canEdit && current ? (
-            <button
-              type="button"
-              onClick={() => inputRef.current?.click()}
-              disabled={busy}
-              className="mt-3 text-xs text-mist-400 underline underline-offset-4 hover:text-crimson-300 disabled:opacity-50"
-            >
-              {busy ? "Saving…" : "Replace logo"}
-            </button>
+            <div className="mt-3 flex gap-4">
+              <button
+                type="button"
+                onClick={() => inputRef.current?.click()}
+                disabled={busy}
+                className="text-xs text-mist-400 underline underline-offset-4 hover:text-crimson-300 disabled:opacity-50"
+              >
+                {busy ? "Saving…" : "Replace logo"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void remove()}
+                disabled={busy}
+                className="text-xs text-mist-400 underline underline-offset-4 hover:text-crimson-300 disabled:opacity-50"
+              >
+                Remove logo
+              </button>
+            </div>
           ) : null}
           {canEdit ? (
             <input
