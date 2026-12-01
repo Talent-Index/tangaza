@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BusinessLogo } from "@/components/BusinessLogo";
 import { CampaignShareCard } from "@/components/customer/CampaignShareCard";
 import { SignIn } from "@/components/customer/SignIn";
 import { GoalProgress } from "@/components/goal/GoalProgress";
@@ -102,34 +103,44 @@ export function CampaignContent({
     <div className="animate-rise grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_22rem]">
       {/* ----------------------------------------------------------------- hero */}
       <header className="min-w-0 lg:col-start-1 lg:row-start-1">
-        <div className="flex flex-wrap items-center gap-3">
-          <p className={`${MONO} text-crimson-500`}>Campaign · {c.orgName}</p>
-          {closed ? (
-            <span className="border border-ink-600 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-mist-400 light:rounded-full">
-              Closed
-            </span>
-          ) : (
-            <span className="border border-jade-500/50 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-jade-400 light:rounded-full">
-              Live
-            </span>
-          )}
-          {!address && !closed ? (
-            <a
-              href="#take-part"
-              className="border border-ink-600 px-3 py-1 text-xs font-semibold transition hover:border-crimson-500 light:rounded-full lg:hidden"
-            >
-              Sign in to take part
-            </a>
+        <div className={c.orgLogoUrl ? "flex items-start gap-4 sm:gap-5" : undefined}>
+          {c.orgLogoUrl ? (
+            <BusinessLogo
+              src={c.orgLogoUrl}
+              className="mt-0.5 size-14 shrink-0 rounded-xl border border-ink-600 bg-white object-cover sm:size-[4.5rem]"
+            />
           ) : null}
-        </div>
+          <div className={c.orgLogoUrl ? "min-w-0 flex-1" : undefined}>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className={`${MONO} text-crimson-500`}>Campaign · {c.orgName}</p>
+              {closed ? (
+                <span className="border border-ink-600 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-mist-400 light:rounded-full">
+                  Closed
+                </span>
+              ) : (
+                <span className="border border-jade-500/50 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-jade-400 light:rounded-full">
+                  Live
+                </span>
+              )}
+              {!address && !closed ? (
+                <a
+                  href="#take-part"
+                  className="border border-ink-600 px-3 py-1 text-xs font-semibold transition hover:border-crimson-500 light:rounded-full lg:hidden"
+                >
+                  Sign in to take part
+                </a>
+              ) : null}
+            </div>
 
-        <h1 className="mt-5 font-serif text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
-          {c.title}
-        </h1>
-        <p className="mt-5 max-w-xl text-base leading-relaxed text-mist-400 sm:text-lg">
-          {c.blurb?.trim() ||
-            `Take part in ${c.title}, share what you did, and the business reviews it. Approved activity counts toward your rewards.`}
-        </p>
+            <h1 className="mt-5 font-serif text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
+              {c.title}
+            </h1>
+            <p className="mt-5 max-w-xl text-base leading-relaxed text-mist-400 sm:text-lg">
+              {c.blurb?.trim() ||
+                `Take part in ${c.title}, share what you did, and the business reviews it. Approved activity counts toward your rewards.`}
+            </p>
+          </div>
+        </div>
 
         {goalSentence(c, c.orgName) ? (
           <div className={`${PANEL} mt-6 max-w-xl p-4 sm:p-5`}>

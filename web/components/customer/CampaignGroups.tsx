@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BusinessLogo } from "@/components/BusinessLogo";
 import { useEffect, useState } from "react";
 import {
   isCampaignLiveAt,
@@ -221,9 +222,15 @@ function CampaignCard({ campaign: c, now }: { campaign: CampaignWithOrg; now: nu
         </div>
         <DateMark campaign={c} now={now} />
         <div className="absolute bottom-4 left-5 z-[1] flex items-center gap-2.5 text-[#f1e9db]">
-          <span className="grid size-[34px] place-items-center rounded-full bg-gold text-[13px] font-extrabold text-on-gold">
-            {initials}
-          </span>
+          <BusinessLogo
+            src={c.orgLogoUrl}
+            className="size-[34px] shrink-0 rounded-full border-2 border-white/80 bg-white object-cover"
+            fallback={
+              <span className="grid size-[34px] place-items-center rounded-full bg-gold text-[13px] font-extrabold text-on-gold">
+                {initials}
+              </span>
+            }
+          />
           <span className="min-w-0">
             <span className="block truncate text-base font-bold leading-none">{c.orgName}</span>
           </span>
