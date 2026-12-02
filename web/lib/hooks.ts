@@ -393,6 +393,8 @@ export interface Campaign {
 
 export interface CampaignWithOrg extends Campaign {
   orgName: string;
+  /** Set when the business has uploaded a logo. Missing means no mark. */
+  orgLogoUrl?: string;
 }
 
 /** Every live campaign across every business — the advocate's discovery feed. */

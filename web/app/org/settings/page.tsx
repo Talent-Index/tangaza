@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useActiveAccount } from "thirdweb/react";
+import { BusinessLogoSettings } from "@/components/org/BusinessLogoSettings";
 import { OrgShell, useIsApprover, useOrgAccessContext } from "@/components/org/Shell";
 import { useToast } from "@/components/toast";
 import { Button, ErrorNote, Spinner } from "@/components/ui";
@@ -33,7 +34,7 @@ export default function SettingsPage() {
 
 function Settings() {
   const isApprover = useIsApprover();
-  const { orgId } = useOrgAccessContext();
+  const { orgId, orgLogoUrl, refreshOrgName } = useOrgAccessContext();
 
   return (
     <div className="space-y-10">
@@ -56,6 +57,13 @@ function Settings() {
           approver. You can look, but you can&rsquo;t mark rewards or change setup.
         </ErrorNote>
       ) : null}
+
+      <BusinessLogoSettings
+        orgId={orgId}
+        logoUrl={orgLogoUrl}
+        canEdit={isApprover}
+        onSaved={refreshOrgName}
+      />
 
       <RewardsDue orgId={orgId} isApprover={isApprover} />
 

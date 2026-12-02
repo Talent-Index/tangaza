@@ -924,7 +924,12 @@ export async function getCampaignBySlug(slug: string): Promise<CampaignWithOrg |
     ) sc on sc.campaign_id = c.id
     where c.slug = ${slug}
     group by c.id, o.name, o.display_name`) as Array<Record<string, unknown>>;
-  return rows[0] ? { ...toCampaign(rows[0]), orgName: rows[0].org_name as string } : undefined;
+  const campaign = rows[0]
+    ? { ...toCampaign(rows[0]), orgName: rows[0].org_name as string }
+    : undefined;
+  if (!campaign) return undefined;
+  const [withLogo] = await attachOrgLogos([campaign]);
+  return withLogo;
 }
 
 export interface CampaignActivity {
@@ -1313,6 +1318,94 @@ export async function setOrgDisplayName(orgId: string, name: string | null): Pro
             on conflict (id) do update set display_name = excluded.display_name`;
 }
 
+/**
+ * `orgs.logo_url` (db/025_org_logo.sql). Added on first use, same as the other
+ * columns that landed after a business was already registered. `false` means the
+ * database refused the change: reads then omit the logo and pages render as before.
+ */
+let logoReady: Promise<boolean> | null = null;
+let logoCheckedFalseAt = 0;
+
+export function orgLogoColumnAvailable(): Promise<boolean> {
+  if (logoReady && logoCheckedFalseAt && Date.now() - logoCheckedFalseAt > 60_000) {
+    logoReady = null;
+    logoCheckedFalseAt = 0;
+  }
+  logoReady ??= (async () => {
+    try {
+      const have = (await sql`
+        select 1 from information_schema.columns
+        where table_schema = current_schema()
+          and table_name = 'orgs'
+          and column_name = 'logo_url'`) as unknown[];
+      if (have.length === 0) {
+        await sql`alter table orgs add column if not exists logo_url text`;
+      }
+      return true;
+    } catch (err) {
+      console.warn("[orgs] logo column unavailable, running without logos:", err);
+      logoCheckedFalseAt = Date.now();
+      return false;
+    }
+  })();
+  return logoReady;
+}
+
+/** The business logo, or null when none is set or the column cannot be read. */
+export async function getOrgLogo(orgId: string): Promise<string | null> {
+  if (!(await orgLogoColumnAvailable())) return null;
+  const rows = (await sql`select logo_url from orgs where id = ${orgId}`) as Array<
+    Record<string, unknown>
+  >;
+  const url = rows[0]?.logo_url;
+  return typeof url === "string" && url.trim() ? url.trim() : null;
+}
+
+/**
+ * Set or clear a business logo. Upserts the orgs row so it works for a business
+ * that has no row yet, and does not touch the display name.
+ */
+export async function setOrgLogo(orgId: string, logoUrl: string | null): Promise<void> {
+  if (!(await orgLogoColumnAvailable())) {
+    throw new Error("Logo storage is not available");
+  }
+  await sql`insert into orgs (id, name, logo_url)
+            values (${orgId}, '', ${logoUrl})
+            on conflict (id) do update set logo_url = excluded.logo_url`;
+}
+
+/** Logos keyed by org id. Empty when the column is missing or the lookup fails. */
+async function listOrgLogos(): Promise<Map<string, string>> {
+  if (!(await orgLogoColumnAvailable())) return new Map();
+  const rows = (await sql`
+    select id::text as id, logo_url from orgs
+    where logo_url is not null and btrim(logo_url) <> ''`) as Array<Record<string, unknown>>;
+  const logos = new Map<string, string>();
+  for (const row of rows) {
+    const id = row.id == null ? "" : String(row.id);
+    const url = typeof row.logo_url === "string" ? row.logo_url.trim() : "";
+    if (id && url) logos.set(id, url);
+  }
+  return logos;
+}
+
+async function attachOrgLogos<T extends { orgId: string }>(
+  rows: T[]
+): Promise<Array<T & { orgLogoUrl?: string }>> {
+  if (rows.length === 0) return rows;
+  try {
+    const logos = await listOrgLogos();
+    if (logos.size === 0) return rows;
+    return rows.map((row) => {
+      const orgLogoUrl = logos.get(row.orgId);
+      return orgLogoUrl ? { ...row, orgLogoUrl } : row;
+    });
+  } catch (err) {
+    console.warn("[orgs] logo lookup failed, leaving campaigns without logos:", err);
+    return rows;
+  }
+}
+
 /* ------------------------------------------------- M-Pesa referral pilot (C2B) */
 
 /** A share code → its referrer + org, with NO click side-effect (unlike resolveShareCode). */
@@ -1650,6 +1743,8 @@ export async function getCampaignFunnel(
 
 export interface CampaignWithOrg extends Campaign {
   orgName: string;
+  /** The business logo, when one has been saved. Absent means render as before. */
+  orgLogoUrl?: string;
 }
 
 /** Every live campaign across every registered business — the discovery feed. */
@@ -1676,7 +1771,7 @@ export async function listAllActiveCampaigns(): Promise<CampaignWithOrg[]> {
     where c.active and (c.ends_at is null or c.ends_at > now())
     group by c.id, o.name, o.display_name
     order by c.starts_at desc`) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string }));
+  return attachOrgLogos(rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string })));
 }
 
 /**
@@ -1707,7 +1802,7 @@ export async function listAllCampaignsDiscover(): Promise<CampaignWithOrg[]> {
     ) sc on sc.campaign_id = c.id
     group by c.id, o.name, o.display_name
     order by c.starts_at desc`) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string }));
+  return attachOrgLogos(rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string })));
 }
 
 /** Every campaign this advocate has joined, newest first, with the business's display name. */
@@ -1735,7 +1830,7 @@ export async function listJoinedCampaigns(address: string): Promise<CampaignWith
     where me.address = ${address.toLowerCase()}
     group by c.id, o.name, o.display_name
     order by c.starts_at desc`) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string }));
+  return attachOrgLogos(rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string })));
 }
 
 /* --------------------------------------------------------------- wallets */
