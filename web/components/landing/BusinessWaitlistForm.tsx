@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import { useToast } from "@/components/toast";
 import { ErrorNote } from "@/components/ui";
@@ -42,7 +41,7 @@ export function BusinessWaitlistForm({ className = "", id }: BusinessWaitlistFor
       if (!res.ok) throw new Error(json.error ?? "Could not submit");
 
       setDone(true);
-      success("You're on the waitlist — we'll be in touch.");
+      success("Thanks. We'll be in touch.");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not submit";
       setError(msg);
@@ -61,7 +60,7 @@ export function BusinessWaitlistForm({ className = "", id }: BusinessWaitlistFor
           ✓
         </div>
         <p className="font-display text-xl font-bold uppercase tracking-tight text-white">
-          You&rsquo;re on the list
+          Thanks for getting in touch
         </p>
         <p className="mt-2 text-sm text-mist-400">
           We&rsquo;ll reach out at <span className="text-mist-200">{email}</span>.
@@ -76,9 +75,8 @@ export function BusinessWaitlistForm({ className = "", id }: BusinessWaitlistFor
       onSubmit={submit}
       className={`rounded-2xl border border-ink-700/80 bg-ink-850/95 p-6 shadow-2xl backdrop-blur sm:p-8 ${className}`}
     >
-      <p className="text-center text-sm text-mist-400">Express interest as a business</p>
       <h2 className="mt-2 text-center font-display text-2xl font-bold uppercase tracking-tight text-white sm:text-3xl">
-        Business waitlist.
+        Ask us to get in touch
       </h2>
 
       <div className="mt-6 space-y-4 sm:mt-8">
@@ -119,19 +117,13 @@ export function BusinessWaitlistForm({ className = "", id }: BusinessWaitlistFor
         </div>
       ) : null}
 
-      <div className="mt-6 flex flex-col gap-4 sm:mt-8 sm:flex-row sm:items-center sm:justify-between">
-        <Link
-          href="/register"
-          className="text-center text-sm text-mist-300 transition hover:text-white sm:text-left"
-        >
-          Ready now? Register on Avalanche
-        </Link>
+      <div className="mt-6 flex flex-col sm:mt-8 sm:flex-row sm:justify-end">
         <button
           type="submit"
           disabled={submitting}
           className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-white px-8 py-3 text-sm font-bold text-[#15140d] transition hover:bg-[#ece8dc] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {submitting ? "Submitting…" : "Join waitlist"}
+          {submitting ? "Submitting…" : "Send my details"}
         </button>
       </div>
     </form>

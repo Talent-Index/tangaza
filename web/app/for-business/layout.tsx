@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { privateMetadata } from "@/lib/seo";
 
-// A tool for whoever is signing a shop up at its counter, not a page for the public: the page it shares, /waitlist, is the one to find.
+// Recruiters share /register. Keep this QR and sharing tool out of search results.
 export const metadata: Metadata = privateMetadata("Invite a business");
 
 export default function ForBusinessLayout({ children }: { children: React.ReactNode }) {

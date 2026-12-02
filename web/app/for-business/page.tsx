@@ -3,18 +3,18 @@
 import Link from "next/link";
 import { useState } from "react";
 import { BrandMark, Button } from "@/components/ui";
+import { SITE_URL } from "@/lib/seo";
 
 /**
  * A recruiter's tool: pull this up on your phone at a shop counter. It shows the
  * business join link, one-tap share (native / WhatsApp / copy), and a QR the owner
- * can scan to land on the pitch — the fastest path from "hello" to a signed-up merchant.
+ * can scan to open business registration.
  */
 
-// Canonical target so a scanned QR always points at production, wherever this is viewed.
-// The www host, because the bare domain answers every scan with a redirect first.
-const JOIN_URL = "https://www.ubutangaza.biz/waitlist";
+const REGISTER_PATH = "/register";
+const JOIN_URL = `${SITE_URL}${REGISTER_PATH}`;
 const SHARE_TEXT =
-  "Reward the people who bring your shop new customers — verified from your M-Pesa Till, your reward your way. Join Ubu-Tangaza:";
+  "Register your business on Ubu-Tangaza to reward customers who bring you new customers.";
 const QR_SRC = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&margin=12&data=${encodeURIComponent(
   JOIN_URL
 )}`;
@@ -67,8 +67,7 @@ export default function ForBusinessPage() {
           Get their shop on Ubu-Tangaza in a minute.
         </h1>
         <p className="mt-3 max-w-md text-sm text-mist-400">
-          Have them scan this — or send the link. They land on the pitch and can join the
-          waitlist or register on the spot.
+          Ask the owner to scan the code or send them the link to register their business.
         </p>
 
         {/* QR */}
@@ -76,7 +75,7 @@ export default function ForBusinessPage() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={QR_SRC}
-            alt="Scan to join Ubu-Tangaza"
+            alt="Scan to register your business on Ubu-Tangaza"
             width={320}
             height={320}
             className="size-56 sm:size-64"
@@ -109,11 +108,8 @@ export default function ForBusinessPage() {
         </div>
 
         <div className="mt-8 flex items-center gap-4 text-sm">
-          <Link href="/waitlist" className="text-mist-300 underline underline-offset-4 hover:text-white">
-            Preview what they&rsquo;ll see ↗
-          </Link>
-          <Link href="/register" className="text-mist-500 underline underline-offset-4 hover:text-mist-300">
-            Register now
+          <Link href={REGISTER_PATH} className="text-mist-300 underline underline-offset-4 hover:text-white">
+            Open business registration
           </Link>
         </div>
       </main>
