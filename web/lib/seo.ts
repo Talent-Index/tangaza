@@ -17,7 +17,7 @@ export const SITE_NAME = "Ubu-Tangaza";
 export const SITE_NAME_ONE_WORD = "Ubutangaza";
 export const SITE_TAGLINE = "Referral rewards for small businesses in Kenya";
 export const SITE_DESCRIPTION =
-  "Ubu-Tangaza (Ubutangaza) helps small businesses in Kenya run referral and customer rewards campaigns. Customers bring you new customers, send proof, and you approve the reward.";
+  "Ubu-Tangaza (Ubutangaza) helps small businesses in Kenya reward customer referrals. Set a reward, check the proof, and approve each referral.";
 
 /** The business's X account; the root layout and every page card name it. */
 export const X_HANDLE = "@ubutangaza";
