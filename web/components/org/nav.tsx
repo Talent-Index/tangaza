@@ -9,11 +9,12 @@ export interface OrgNavItem {
   icon: IconKey;
 }
 
-/** The four things a business does every week. Approvals carries the pending badge. */
+/** What a business does every week. Approvals carries the pending badge. */
 export const PRIMARY_NAV: OrgNavItem[] = [
   { href: "/org/overview", label: "Overview", icon: "overview" },
   { href: "/org/campaigns", label: "Campaigns", icon: "campaigns" },
   { href: "/org", label: "Approvals", icon: "approvals" },
+  { href: "/org/funding", label: "Fund campaign", icon: "fund" },
   { href: "/org/clients", label: "Customers", icon: "clients" },
 ];
 
@@ -64,6 +65,7 @@ const ICONS = {
   pilot: ["M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Z", "M4 22v-7"],
   account: ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"],
   billing: ["M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z", "M2 10h20", "M6 15h4"],
+  fund: ["M3 7h18v12H3z", "M3 11h18", "M16 15h3"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   close: ["M18 6 6 18", "M6 6l12 12"],
 } as const;

@@ -19,9 +19,11 @@ export const ORG_ACTIONS = {
   engagementSave: "engagement.save",
   engagementRetire: "engagement.retire",
   orgRename: "org.rename",
+  orgLogo: "org.logo",
   mpesaConfig: "mpesa.config",
   rewardGive: "reward.give",
   billingIntent: "billing.intent",
+  campaignFund: "campaign.fund",
 } as const;
 
 export type OrgAction = (typeof ORG_ACTIONS)[keyof typeof ORG_ACTIONS];

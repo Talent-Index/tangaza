@@ -42,7 +42,7 @@ export default function OrgCampaignsPage() {
 function CampaignsWorkspace() {
   const isApprover = useIsApprover();
   const account = useActiveAccount();
-  const { orgId, orgName } = useOrgAccessContext();
+  const { orgId, orgName, orgLogoUrl } = useOrgAccessContext();
   const campaigns = useCampaigns(orgId);
   const engagements = useEngagementTypes(orgId);
   const list = campaigns.data ?? [];
@@ -322,6 +322,12 @@ function CampaignsWorkspace() {
                           alt=""
                           className="size-14 shrink-0 rounded-lg object-cover sm:size-16"
                         />
+                      ) : orgLogoUrl ? (
+                        <img
+                          src={orgLogoUrl}
+                          alt=""
+                          className="size-14 shrink-0 rounded-lg border border-ink-600 bg-white object-cover sm:size-16"
+                        />
                       ) : (
                         <div
                           className="grid size-14 shrink-0 place-items-center rounded-lg bg-ink-700 text-lg sm:size-16"
@@ -465,6 +471,7 @@ function CampaignDetailPanel({
   onDelete: () => void;
 }) {
   const account = useActiveAccount();
+  const { orgLogoUrl } = useOrgAccessContext();
   const live = isCampaignLive(c);
   const publicUrl =
     typeof window !== "undefined" ? `${window.location.origin}/c/${c.slug}` : `/c/${c.slug}`;
@@ -533,7 +540,18 @@ function CampaignDetailPanel({
                 : ""}
             </span>
           </div>
-          <h2 className="mt-2 break-words text-xl font-bold leading-snug md:text-2xl">{c.title}</h2>
+          {orgLogoUrl ? (
+            <div className="mt-2 flex items-center gap-3">
+              <img
+                src={orgLogoUrl}
+                alt=""
+                className="size-10 shrink-0 rounded-lg border border-ink-600 bg-white object-cover"
+              />
+              <h2 className="min-w-0 break-words text-xl font-bold leading-snug md:text-2xl">{c.title}</h2>
+            </div>
+          ) : (
+            <h2 className="mt-2 break-words text-xl font-bold leading-snug md:text-2xl">{c.title}</h2>
+          )}
           {c.goalTarget ? (
             <p className="mt-1 text-sm font-medium text-mist-200">
               Goal: {goalMeta(c.goalType)?.label ?? "Reach"} ·{" "}

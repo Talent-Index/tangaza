@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useActiveAccount, useIsAutoConnecting } from "thirdweb/react";
+import { BusinessLogo } from "@/components/BusinessLogo";
 import { SignIn } from "@/components/customer/SignIn";
 import { OrgMobileTabs } from "@/components/org/MobileTabs";
 import {
@@ -29,13 +30,21 @@ import {
 } from "@/lib/hooks";
 import type { OrgAccess } from "@/lib/reads";
 
-export function OrgShell({ children }: { children: React.ReactNode }) {
+export function OrgShell({
+  children,
+  signedOut,
+}: {
+  children: React.ReactNode;
+  /** Shown instead of the sign-in wall. Used when a screen must stay visible in test mode. */
+  signedOut?: React.ReactNode;
+}) {
   const account = useActiveAccount();
   const isRestoring = useIsAutoConnecting();
   // Fed by the one queue poll that lives under WithOrgAccess, so the badge and the
   // Approvals page read the same list instead of polling twice.
   const [pendingCount, setPendingCount] = useState(0);
   const [orgLabel, setOrgLabel] = useState("");
+  const [orgLogoUrl, setOrgLogoUrl] = useState("");
 
   // On phones the fixed bottom tab bar sits over the end of the page, so the page
   // reserves its height (h-14 plus the home-indicator inset) below the footer.
@@ -47,12 +56,24 @@ export function OrgShell({ children }: { children: React.ReactNode }) {
     >
       <header className="border-b border-ink-700 bg-ink-850">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-2 sm:px-6 md:pb-0 md:pt-3 lg:flex-nowrap lg:py-3">
-          <Link href="/org/overview" className="flex min-w-0 flex-col">
-            <span className="text-base font-bold tracking-tight">
-              Ubu-Tangaza<span className="text-gold-text">.</span>
-            </span>
-            <span className="font-mono text-[9.5px] uppercase tracking-[0.2em] text-gold-text">
-              {orgLabel || "Business"}
+          <Link
+            href="/org/overview"
+            className={orgLogoUrl ? "flex min-w-0 items-center gap-2.5" : "flex min-w-0 flex-col"}
+          >
+            {orgLogoUrl ? (
+              <BusinessLogo
+                src={orgLogoUrl}
+                onError={() => setOrgLogoUrl("")}
+                className="size-9 shrink-0 rounded-lg border border-ink-600 bg-white object-cover"
+              />
+            ) : null}
+            <span className={orgLogoUrl ? "flex min-w-0 flex-col" : "contents"}>
+              <span className="text-base font-bold tracking-tight">
+                Ubu-Tangaza<span className="text-gold-text">.</span>
+              </span>
+              <span className="font-mono text-[9.5px] uppercase tracking-[0.2em] text-gold-text">
+                {orgLabel || "Business"}
+              </span>
             </span>
           </Link>
 
@@ -71,6 +92,7 @@ export function OrgShell({ children }: { children: React.ReactNode }) {
             address={account.address}
             onPendingCount={setPendingCount}
             onOrgLabel={setOrgLabel}
+            onOrgLogo={setOrgLogoUrl}
           >
             {children}
           </WithOrgAccess>
@@ -79,7 +101,7 @@ export function OrgShell({ children }: { children: React.ReactNode }) {
             <Spinner className="size-6" />
           </div>
         ) : (
-          <OrgSignedOut />
+          signedOut ?? <OrgSignedOut />
         )}
       </main>
 
@@ -137,7 +159,7 @@ function DesktopNav({ pending }: { pending: number }) {
         ? "border-gold-line text-mist-100"
         : "border-transparent text-mist-400 hover:text-mist-100"
     }`;
-  const toolActive = TOOLS_NAV.some((i) => isOrgNavActive(pathname, i.href));
+  const toolActive = [REWARDS_NAV, ...TOOLS_NAV].some((i) => isOrgNavActive(pathname, i.href));
 
   return (
     <nav
@@ -145,7 +167,7 @@ function DesktopNav({ pending }: { pending: number }) {
       className="order-3 hidden w-full md:block lg:order-none lg:w-auto"
     >
       <div className="flex items-center gap-5">
-        {[...PRIMARY_NAV, REWARDS_NAV].map((item) => {
+        {PRIMARY_NAV.map((item) => {
           const active = isOrgNavActive(pathname, item.href);
           const isApprovals = item.href === "/org";
           return (
@@ -189,7 +211,7 @@ function DesktopNav({ pending }: { pending: number }) {
               <p className="px-2 pb-1 pt-1 font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-mist-500">
                 Budget &amp; tools
               </p>
-              {TOOLS_NAV.map((item) => {
+              {[REWARDS_NAV, ...TOOLS_NAV].map((item) => {
                 const active = isOrgNavActive(pathname, item.href);
                 return (
                   <Link
@@ -251,7 +273,11 @@ function OrgSignedOut() {
 /* ------------------------------------------------------------------ access */
 
 /** OrgAccess plus the business's editable display name, already folded into `orgName`. */
-export type OrgAccessView = OrgAccess & { refreshOrgName: () => void };
+export type OrgAccessView = OrgAccess & {
+  refreshOrgName: () => void;
+  /** Empty when the business has no logo. */
+  orgLogoUrl: string;
+};
 
 const OrgAccessContext = createContext<OrgAccessView>({
   orgId: ORG_ID,
@@ -260,6 +286,7 @@ const OrgAccessContext = createContext<OrgAccessView>({
   approver: "",
   kind: "visitor",
   refreshOrgName: () => {},
+  orgLogoUrl: "",
 });
 
 /**
@@ -267,8 +294,9 @@ const OrgAccessContext = createContext<OrgAccessView>({
  * immutable, so this is the one a business can change — and every org page must show
  * the same one, or renaming on Overview contradicts Account & settings.
  */
-function useOrgDisplayName(orgId: bigint | undefined) {
+function useOrgProfile(orgId: bigint | undefined) {
   const [name, setName] = useState<string | null>(null);
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
@@ -277,8 +305,11 @@ function useOrgDisplayName(orgId: bigint | undefined) {
     let cancelled = false;
     fetch(`/api/org?orgId=${orgId}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((j: { displayName?: string | null } | null) => {
-        if (!cancelled) setName(j?.displayName?.trim() || null);
+      .then((j: { displayName?: string | null; logoUrl?: string | null } | null) => {
+        if (!cancelled) {
+          setName(j?.displayName?.trim() || null);
+          setLogoUrl(j?.logoUrl?.trim() || null);
+        }
       })
       .catch(() => {});
     return () => {
@@ -286,7 +317,7 @@ function useOrgDisplayName(orgId: bigint | undefined) {
     };
   }, [orgId, nonce]);
 
-  return { name, refresh };
+  return { name, logoUrl, refresh };
 }
 
 /**
@@ -302,23 +333,30 @@ function WithOrgAccess({
   address,
   onPendingCount,
   onOrgLabel,
+  onOrgLogo,
   children,
 }: {
   address: string;
   onPendingCount: (n: number) => void;
   onOrgLabel: (name: string) => void;
+  onOrgLogo: (url: string) => void;
   children: React.ReactNode;
 }) {
   const access = useOrgAccess(address);
   const mine = useMyApplications(address);
-  const display = useOrgDisplayName(
+  const display = useOrgProfile(
     access.data?.kind === "approver" ? access.data.orgId : undefined
   );
   const label = display.name ?? access.data?.orgName ?? "";
+  const logo = display.logoUrl ?? "";
   useEffect(() => {
     onOrgLabel(label);
-    return () => onOrgLabel("");
-  }, [label, onOrgLabel]);
+    onOrgLogo(logo);
+    return () => {
+      onOrgLabel("");
+      onOrgLogo("");
+    };
+  }, [label, logo, onOrgLabel, onOrgLogo]);
 
   if (access.loading && !access.data) {
     return (
@@ -368,6 +406,7 @@ function WithOrgAccess({
       value={{
         ...access.data,
         orgName: display.name ?? access.data.orgName,
+        orgLogoUrl: display.logoUrl ?? "",
         refreshOrgName: display.refresh,
       }}
     >

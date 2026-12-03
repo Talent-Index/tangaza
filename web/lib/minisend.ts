@@ -18,8 +18,20 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 const API = "https://merchant.minisend.xyz/api/merchant";
 
-/** How far a webhook's timestamp may drift from our clock before it's a replay. */
-const SIGNATURE_TOLERANCE_S = 300;
+/**
+ * How old a signed webhook may be. MiniSend's sample uses 300s, but its retry schedule
+ * runs to ~33 hours and the docs do not say retries are re-signed — a 300s window would
+ * then reject attempts 4–8 and get the endpoint marked down. A replay cannot grant
+ * anything twice (credit is once per intent, review rows once per session), so the
+ * window covers the whole schedule.
+ */
+const SIGNATURE_TOLERANCE_S = 72 * 60 * 60;
+
+/** Clock skew allowed the other way: a timestamp from the future is never a retry. */
+const FUTURE_SKEW_S = 300;
+
+/** MiniSend can be slow, never silent: a hung call must not hang a checkout. */
+const TIMEOUT_MS = 10_000;
 
 export function minisendEnabled(): boolean {
   return Boolean(process.env.MINISEND_API_KEY?.trim());
@@ -51,9 +63,13 @@ export async function createCheckoutSession(p: {
       amount: Math.round(p.amountUsd * 100) / 100,
       description: p.description,
       external_id: p.externalId,
+      // Pinned, not left to a dashboard setting: MiniSend pays out local currency to
+      // the merchant's M-Pesa and we never hold stablecoin (the project's no-custody line).
+      settlement_mode: "fiat",
       ...(p.redirectUrl ? { redirect_url: p.redirectUrl } : {}),
     }),
     cache: "no-store",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   const json = (await res.json().catch(() => ({}))) as {
     session_id?: string;
@@ -87,7 +103,10 @@ export interface SessionView {
 
 /** Public, unauthenticated by MiniSend's design — the "check again" fallback to a webhook. */
 export async function getCheckoutSession(sessionId: string): Promise<SessionView | null> {
-  const res = await fetch(`${API}/checkout/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
+  const res = await fetch(`${API}/checkout/${encodeURIComponent(sessionId)}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`MiniSend status failed (${res.status})`);
   const j = (await res.json()) as {
@@ -116,11 +135,18 @@ export interface CheckoutEvent {
   amount_usdc?: number;
   amount_expected_usdc?: number;
   amount_received_usdc?: number;
+  /** MiniSend's own verdict: false when received differs from requested by more than $0.01. */
   amount_matched?: boolean;
   /** Payout receipt for fiat settlement (M-Pesa code), tx id for USDC settlement. */
   receipt?: string;
   deposit_tx_hash?: string;
   deposit_chain?: string;
+  deposit_token?: string;
+  settlement_mode?: string;
+  /** Local payouts only: what the merchant received after the platform fee, and the rate. */
+  amount_local?: number;
+  currency?: string;
+  exchange_rate?: number;
   status?: string;
 }
 
@@ -136,9 +162,10 @@ function sameHex(a: string, b: string): boolean {
 
 /**
  * Verify a delivery against the RAW body — re-serialised JSON would not match.
- * Prefers the timestamped V2 header (`t=<unix>,v1=<hmac of "t.body">`, which defeats
- * replays) and falls back to V1 (hmac of the body alone) for the product lines that
- * only send that. Returns null when verified, else the reason.
+ * Prefers the timestamped V2 header (`t=<unix>,v1=<hmac of "t.body">`) and falls back
+ * to V1 (hmac of the body alone) for the product lines that only send that. V1 carries
+ * no timestamp, so the webhook route refuses to ACT on a V1-only checkout event —
+ * MiniSend always sends V2 on those. Returns null when verified, else the reason.
  */
 export function verifyWebhook(
   rawBody: string,
@@ -154,7 +181,9 @@ export function verifyWebhook(
     );
     const t = Number(parts.t);
     if (!Number.isFinite(t)) return "malformed V2 signature";
-    if (Math.abs(now / 1000 - t) > SIGNATURE_TOLERANCE_S) return "stale signature";
+    const age = now / 1000 - t;
+    if (age > SIGNATURE_TOLERANCE_S) return "stale signature";
+    if (age < -FUTURE_SKEW_S) return "signature timestamp is in the future";
     return sameHex(parts.v1 ?? "", hmacHex(secret, `${parts.t}.${rawBody}`)) ? null : "bad V2 signature";
   }
   if (headers.v1) {

@@ -9,3 +9,5 @@ data/activities.json
 .vercel
 public/campaign-covers/*
 !public/campaign-covers/.gitkeep
+public/org-logos/*
+!public/org-logos/.gitkeep

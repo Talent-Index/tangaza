@@ -184,6 +184,11 @@ export interface BillingStatus {
   receipts: IntentView[];
   /** Which payment rails are switched on, so the UI can word the checkout honestly. */
   rails: { minisend: boolean };
+  /**
+   * Set by withPaymentReview (lib/billing-match.ts): a payment for this checkout — open
+   * or already expired — was seen and awaits a human. The UI must not invite another.
+   */
+  paymentReview?: { code: string };
 }
 
 export async function getBillingStatus(orgId: string): Promise<BillingStatus> {
@@ -334,17 +339,31 @@ export async function confirmPaymentIntent(
   matchedRef?: string
 ): Promise<{ orgId: string; credits: number; amountKes: number } | null> {
   await ensureTables();
+  // ONE statement on purpose: the Neon HTTP driver has no transaction across calls, so
+  // "mark confirmed" and "grant the credits" as two statements could half-apply — and
+  // the retry would then find the intent already confirmed and grant nothing.
   const rows = (await sql`
-    update payment_intents set status = 'confirmed', matched_ref = ${matchedRef ?? null}
-    where upper(code) = ${code.trim().toUpperCase()} and status in ('pending', 'expired')
-    returning org_id, credits, amount_kes`) as Array<{
+    with confirmed as (
+      update payment_intents set status = 'confirmed', matched_ref = ${matchedRef ?? null}
+      where upper(code) = ${code.trim().toUpperCase()} and status in ('pending', 'expired')
+      returning org_id, credits, amount_kes
+    ), granted as (
+      update org_billing b set campaign_credits = b.campaign_credits + c.credits
+      from confirmed c where b.org_id = c.org_id
+      returning b.org_id
+    )
+    select c.org_id, c.credits, c.amount_kes, (select count(*) from granted)::int as granted
+    from confirmed c`) as Array<{
     org_id: string;
     credits: number;
     amount_kes: number;
+    granted: number;
   }>;
   if (!rows[0]) return null;
-  await sql`update org_billing set campaign_credits = campaign_credits + ${rows[0].credits}
-            where org_id = ${rows[0].org_id}`;
+  if (!rows[0].granted) {
+    // Intents are only minted after the billing row exists, so this should be unreachable.
+    console.error(`[billing] intent ${code} confirmed but org ${rows[0].org_id} has no billing row`);
+  }
   return {
     orgId: String(rows[0].org_id),
     credits: Number(rows[0].credits),

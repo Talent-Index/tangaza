@@ -5,6 +5,7 @@ import {
   getBillingStatus,
   payInstructions,
 } from "@/lib/billing";
+import { withPaymentReview } from "@/lib/billing-match";
 import { ORG_ACTIONS } from "@/lib/org-action";
 import { requireApprover } from "@/lib/verify";
 
@@ -24,7 +25,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "orgId is required" }, { status: 400 });
   }
   try {
-    const status = await getBillingStatus(orgId);
+    const status = await withPaymentReview(await getBillingStatus(orgId), orgId);
     return NextResponse.json({ billing: status, instructions: payInstructions() });
   } catch (err) {
     return NextResponse.json(

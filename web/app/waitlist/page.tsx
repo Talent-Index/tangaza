@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { BusinessWaitlistForm } from "@/components/landing/BusinessWaitlistForm";
-import { BrandMark } from "@/components/ui";
+import { BrandMark, Button } from "@/components/ui";
 
 const BENEFITS = [
   {
@@ -18,19 +18,19 @@ const BENEFITS = [
   {
     icon: "🎁",
     title: "Reward your way",
-    body: "Cash, airtime, a voucher, a discount, or merch — you set what a referred sale is worth, in any currency. You only ever reward real, verified sales.",
+    body: "Choose a reward that works for your business, such as airtime, a voucher, a discount, or merchandise.",
   },
   {
     icon: "🔒",
-    title: "Proof nobody can game",
-    body: "Every referral is recorded on-chain — who referred whom, tamper-proof. No fake claims, no inflated numbers, no trust-us dashboards.",
+    title: "You decide what counts",
+    body: "Review the proof and approve referrals that meet your campaign rules before you give the reward.",
   },
 ];
 
 const STEPS = [
   "Someone takes an action for your business — refers a friend, spreads the word, brings people in.",
   "It's captured with proof, so you can see exactly what happened and track it.",
-  "They earn the reward you set — automatically, no work from you.",
+  "You review the proof, approve the referral, and give the reward you chose.",
 ];
 
 export default function BusinessWaitlistPage() {
@@ -60,11 +60,10 @@ export default function BusinessWaitlistPage() {
             Reward the people who bring you paying customers.
           </h1>
           <p className="mt-4 text-base leading-relaxed text-mist-400">
-            Ubu-Tangaza turns your customers into a referral engine you can actually
-            measure. Every action someone takes for your business comes with proof — so you
-            can see exactly what happened, track it, and reward it your way. You run your
-            shop; the rewards run themselves.
+            Set up a referral campaign for your business. Your customers send proof when
+            they bring someone new, and you decide which referrals to reward.
           </p>
+          <Button href="/register" className="mt-6">Register your business</Button>
 
           <ul className="mt-8 space-y-5">
             {BENEFITS.map((b) => (
@@ -107,9 +106,6 @@ export default function BusinessWaitlistPage() {
         {/* Form */}
         <div className="w-full lg:sticky lg:top-16">
           <BusinessWaitlistForm className="w-full" />
-          <p className="mt-4 text-center text-xs text-mist-600">
-            Join the waitlist and we&rsquo;ll set your shop up when the pilot opens near you.
-          </p>
         </div>
       </main>
 
