@@ -1,5 +1,6 @@
 import "server-only";
 import { sql } from "./db";
+import { isObviouslyTestCampaign } from "./public-display";
 import { maskKenyanPhone } from "./payments/phone";
 import type {
   AdvocateXLink,
@@ -1771,7 +1772,8 @@ export async function listAllActiveCampaigns(): Promise<CampaignWithOrg[]> {
     where c.active and (c.ends_at is null or c.ends_at > now())
     group by c.id, o.name, o.display_name
     order by c.starts_at desc`) as Array<Record<string, unknown>>;
-  return attachOrgLogos(rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string })));
+  const campaigns = rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string }));
+  return attachOrgLogos(campaigns.filter((c) => !isObviouslyTestCampaign(c)));
 }
 
 /**
@@ -1802,7 +1804,8 @@ export async function listAllCampaignsDiscover(): Promise<CampaignWithOrg[]> {
     ) sc on sc.campaign_id = c.id
     group by c.id, o.name, o.display_name
     order by c.starts_at desc`) as Array<Record<string, unknown>>;
-  return attachOrgLogos(rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string })));
+  const campaigns = rows.map((r) => ({ ...toCampaign(r), orgName: r.org_name as string }));
+  return attachOrgLogos(campaigns.filter((c) => !isObviouslyTestCampaign(c)));
 }
 
 /** Every campaign this advocate has joined, newest first, with the business's display name. */

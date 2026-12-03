@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CoverImageField } from "@/components/org/CoverImageField";
+import { RewardPresets } from "@/components/org/RewardPresets";
 import { Button, ErrorNote } from "@/components/ui";
 import type { Campaign } from "@/lib/hooks";
 import {
@@ -11,8 +12,10 @@ import {
   describeCampaignReward,
   describeRewardRule,
   goalMeta,
+  matchingRewardPreset,
   type EngagementType,
   type GoalType,
+  type RewardPreset,
 } from "@/lib/types";
 import { normalizeKenyanPhone } from "@/lib/payments/phone";
 import { GoalPicker } from "./GoalPicker";
@@ -742,6 +745,25 @@ function Launched({
   );
 }
 
+function applyCampaignPreset(
+  setDraft: React.Dispatch<React.SetStateAction<CampaignDraft>>,
+  preset: RewardPreset | null,
+) {
+  setDraft((d) => {
+    if (!preset) {
+      if (d.rewardKind === "other") return d;
+      return { ...d, rewardKind: "other", rewardAmount: "", rewardNote: "" };
+    }
+    return {
+      ...d,
+      rewardKind: preset.kind,
+      rewardAmount: preset.amount,
+      rewardCurrency: preset.amount ? preset.currency : d.rewardCurrency,
+      rewardNote: preset.label,
+    };
+  });
+}
+
 /** Step 5: how the business puts shillings behind a cash reward. Optional until launch. */
 function FundStep({
   draft,
@@ -831,6 +853,23 @@ export function RewardStep({
         track of who earned it and what you still owe. Set a target. When you hit it, you
         decide the reward.
       </p>
+
+      <div>
+        <p className={MONO}>Preset reward</p>
+        <div className="mt-2">
+          <RewardPresets
+            selectedId={
+              matchingRewardPreset({
+                kind: draft.rewardKind,
+                note: draft.rewardNote,
+                amount: draft.rewardAmount,
+                currency: draft.rewardCurrency,
+              })?.id ?? (draft.rewardKind === "other" ? "custom" : null)
+            }
+            onPick={(preset) => applyCampaignPreset(setDraft, preset)}
+          />
+        </div>
+      </div>
 
       <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Reward type">
         {PAYOUT_KINDS.map((k) => {

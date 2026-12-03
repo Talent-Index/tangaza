@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { loadCampaign } from "@/lib/campaign-server";
 import { goalSentence } from "@/lib/campaigns";
+import { isObviouslyTestCampaign } from "@/lib/public-display";
 import { pageMetadata } from "@/lib/seo";
 
 /**
@@ -19,6 +20,7 @@ export async function generateMetadata({
     // No such campaign: the page answers with a 404. Name it here too, or the browser
     // swaps the tab title back to the site's default once the page's scripts run.
     if (!c) return { title: "Page not found", robots: { index: false, follow: false } };
+    if (isObviouslyTestCampaign(c)) return { robots: { index: false, follow: false } };
     // Many campaigns are named after the business itself; don't say it twice.
     const title =
       c.title.trim().toLowerCase() === c.orgName.trim().toLowerCase()
