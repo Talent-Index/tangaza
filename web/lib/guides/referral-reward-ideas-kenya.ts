@@ -199,7 +199,7 @@ export const guide: Guide = {
         },
         {
           type: "p",
-          text: "Write the reward and your cap into the campaign description. Close the campaign yourself when you reach the cap, because it does not close on its own. The first campaign is free, and the rest is on the [pricing](/pricing) page. [Register your business](/register) or [book a short call](/book).",
+          text: "Write the reward and your cap into the campaign description. Close the campaign yourself when you reach the cap, because it does not close on its own. The first two campaigns are free, and the rest is on the [pricing](/pricing) page. [Register your business](/register) or [book a short call](/book).",
         },
       ],
     },

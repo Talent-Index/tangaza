@@ -231,7 +231,7 @@ export const guide: Guide = {
         },
         {
           type: "p",
-          text: "It does not message your customers for you, so the reminders and thank-yous are still yours to send. The first campaign is free: see [pricing](/pricing), then [register](/register) or [book a short call](/book).",
+          text: "It does not message your customers for you, so the reminders and thank-yous are still yours to send. The first two campaigns are free: see [pricing](/pricing), then [register](/register) or [book a short call](/book).",
         },
       ],
     },

@@ -68,7 +68,7 @@ const CHIPS: { icon: IconName; label: string }[] = [
   { icon: "lock", label: "No password" },
   { icon: "user-check", label: "Free for Ambassadors" },
   { icon: "gift", label: "You choose the reward" },
-  { icon: "clipboard", label: "First campaign free" },
+  { icon: "clipboard", label: "First two campaigns free" },
 ];
 
 function readStoredRole(): Role {

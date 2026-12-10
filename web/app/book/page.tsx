@@ -26,7 +26,7 @@ export default function BookPage() {
             </h1>
             <p className="mt-5 max-w-md text-base leading-relaxed text-mist-400">
               A 5-minute call. We turn your goal into a campaign, with the action and the
-              reward, then you check the proof. Your first campaign is free.
+              reward, then you check the proof. Your first two campaigns are free.
             </p>
             <ul className="mt-8 space-y-3 text-sm text-mist-400">
               {[

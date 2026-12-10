@@ -115,7 +115,7 @@ function SignedOut() {
             </p>
           </div>
 
-          <p className="text-center text-sm font-bold text-ok">Your first campaign is free</p>
+          <p className="text-center text-sm font-bold text-ok">Your first two campaigns are free</p>
         </div>
       </aside>
     </div>

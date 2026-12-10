@@ -218,7 +218,7 @@ export const guide: Guide = {
         },
         {
           type: "p",
-          text: "It does not see your sales, so keep counting those yourself. The first campaign is free; the rest is on the [pricing](/pricing) page. For help setting up, [book a short call](/book).",
+          text: "It does not see your sales, so keep counting those yourself. The first two campaigns are free; the rest is on the [pricing](/pricing) page. For help setting up, [book a short call](/book).",
         },
       ],
     },

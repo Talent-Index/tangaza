@@ -125,7 +125,7 @@ export default function PricingPage() {
         <div className="relative mt-4 flex flex-col items-start justify-between gap-5 overflow-hidden rounded-3xl bg-gold px-6 py-7 text-on-gold sm:flex-row sm:items-center sm:px-9">
           <span className="pointer-events-none absolute -right-16 -top-16 size-48 rounded-full border-[22px] border-[#f4b254]/80" />
           <div className="relative">
-            <h2 className="poster text-4xl">Your first campaign is free.</h2>
+            <h2 className="poster text-4xl">Your first two campaigns are free.</h2>
             <p className="mt-1.5 text-[15px] text-on-gold/80">No card, nothing to pay today.</p>
           </div>
           <Link
@@ -145,7 +145,7 @@ export default function PricingPage() {
             {[
               ["Is there a monthly fee?", "No."],
               ["Do I pay for the rewards?", "Yes, you give them yourself."],
-              ["What if nobody joins?", "You only paid the campaign fee, and your first one is free."],
+              ["What if nobody joins?", "You only paid the campaign fee, and your first two are free."],
               [
                 "Can you run it for us?",
                 "Yes. We can run campaigns within your own community, with your members, on your behalf, and you track everything.",

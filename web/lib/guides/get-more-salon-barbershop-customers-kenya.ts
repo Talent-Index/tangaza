@@ -196,7 +196,7 @@ export const guide: Guide = {
       blocks: [
         {
           type: "p",
-          text: "Ubu-Tangaza does the notebook's counting in a phone browser, with no app to install. The first campaign is free, and the rest is on the [pricing](/pricing) page.",
+          text: "Ubu-Tangaza does the notebook's counting in a phone browser, with no app to install. The first two campaigns are free, and the rest is on the [pricing](/pricing) page.",
         },
         {
           type: "list",

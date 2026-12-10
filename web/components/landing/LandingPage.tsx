@@ -193,7 +193,7 @@ function Hero() {
               </Link>
             </div>
             <p className={`mt-4 font-mono text-[11px] uppercase tracking-[0.14em] ${MUTED}`}>
-              Your first campaign is free · nothing to pay today
+              Your first two campaigns are free · nothing to pay today
             </p>
           </div>
           <ControlRoom />
@@ -365,8 +365,34 @@ function HowItWorks() {
             A referral and customer rewards campaign for a small business in Kenya, in three
             steps.
           </p>
+          <video
+            aria-label="How Ubu-Tangaza referral campaigns work"
+            className="mt-6 aspect-video w-full rounded-2xl border border-ink-700 bg-[#131008]"
+            controls
+            playsInline
+            preload="none"
+            poster="/videos/ubu-tangaza-explainer.webp"
+            width={1280}
+            height={720}
+          >
+            <source src="/videos/ubu-tangaza-explainer.mp4" type="video/mp4" />
+            <a href="/videos/ubu-tangaza-explainer.mp4">Download the Ubu-Tangaza explainer</a>
+          </video>
+          <details className="mt-3 text-sm leading-relaxed text-mist-400">
+            <summary className="cursor-pointer font-semibold text-gold-text">Read the video walkthrough</summary>
+            <p className="mt-2">
+              <strong className="text-mist-100">Business owners.</strong>{" "}
+              Register your business, choose what counts and what people earn, then launch and share your campaign.
+              Review submissions and give the promised reward when an ambassador meets the campaign rules.
+            </p>
+            <p className="mt-2">
+              <strong className="text-mist-100">Ambassadors.</strong>{" "}
+              Join a live campaign, do what the business asks, and submit the requested proof.
+              Each approved action counts toward your reward.
+            </p>
+          </details>
         </div>
-        <ol className="min-w-0 border-t border-ink-700">
+        <ol className="min-w-0 border-t border-ink-700 lg:self-center">
           {PATH.map((s) => (
             <li key={s.n} className="grid grid-cols-[3.5rem_1fr_auto] items-start gap-4 border-b border-ink-700 py-7">
               <span className={`${POSTER} text-3xl text-gold-text`}>{s.n}</span>
@@ -519,7 +545,7 @@ function PickYourMoment() {
           ))}
         </div>
         <p className={`mt-4 text-[13px] ${MUTED}`}>
-          Your first campaign is free. We can set it up with you on a 5-minute call.
+          Your first two campaigns are free. We can set it up with you on a 5-minute call.
         </p>
       </div>
     </section>
@@ -595,7 +621,7 @@ const FAQ = [
     q: "What does it cost?",
     a: (
       <>
-        Your first campaign is free. After that you pay a small fee per campaign. No monthly fee
+        Your first two campaigns are free. After that you pay a small fee per campaign. No monthly fee
         and no cut of your sales.{" "}
         <Link href="/pricing" className="text-gold-text underline underline-offset-4">
           See the prices

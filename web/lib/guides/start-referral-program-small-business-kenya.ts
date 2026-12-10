@@ -207,7 +207,7 @@ export const guide: Guide = {
         },
         {
           type: "p",
-          text: "It does not check purchases or stop at your cap, so close the campaign when you reach it. The first campaign is free. See [pricing](/pricing) or [book a short call](/book).",
+          text: "It does not check purchases or stop at your cap, so close the campaign when you reach it. The first two campaigns are free. See [pricing](/pricing) or [book a short call](/book).",
         },
       ],
     },

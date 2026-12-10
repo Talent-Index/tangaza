@@ -94,7 +94,7 @@ ${RULES}`;
 
 const draftPrompt = (c: Candidate, notes: string) => `You are writing a first message to a business on behalf of ${SENDER}, who is building Ubu-Tangaza.
 
-What Ubu-Tangaza is (background only, do not lead with it): a way for a business or community to recognise and reward the people who already spread the word. People bring a friend or post about the business and submit proof, the business approves each action, and rewards build toward perks the business chooses and honours itself, under a capped budget. The first campaign is free.
+What Ubu-Tangaza is (background only, do not lead with it): a way for a business or community to recognise and reward the people who already spread the word. People bring a friend or post about the business and submit proof, the business approves each action, and rewards build toward perks the business chooses and honours itself, under a capped budget. The first two campaigns are free.
 
 Business: ${c.business} (${c.location || "location unknown"})
 Research notes:
