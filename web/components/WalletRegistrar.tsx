@@ -5,27 +5,34 @@ import {
   useActiveAccount,
   useActiveWallet,
   useAdminWallet,
-  useProfiles,
 } from "thirdweb/react";
-import { ORG_ID } from "@/lib/chain";
-import { client } from "@/lib/client";
-import { credentialNameFromProfiles } from "@/lib/identity";
 
 /**
- * Writes "this wallet connected" to the database the moment an account connects,
- * and seeds a display name from the login credentials when the person has never
- * set one. Without that seed the shell can show "Dan" (from email) while the
- * business queue falls back to a wallet nickname like "Wafula".
+ * Writes "this wallet connected" to the database the moment an account connects.
  *
  * Fire-and-forget: a lost row here must never interfere with the session itself.
+ *
+ * This used to also seed a display name from the login credentials, by PUTting
+ * /api/me during sign-in warmup when the member had never set one — the shell can
+ * show "Dan" (from email) while the business queue falls back to a wallet nickname
+ * like "Wafula". That write now needs the member's own signature (lib/advocate-action.ts),
+ * because the address in its body was otherwise the only thing saying who was calling,
+ * and a signature is exactly what this component cannot ask for: the member never
+ * requested this write, there is no screen to explain a wallet prompt appearing by
+ * itself seconds after sign-in, and the smart account may still be mid-deployment in
+ * this window, so signing can force a deployment out of a wallet the faucet has not
+ * funded yet. A refusal or a failure here would also have nowhere to surface —
+ * this component renders null.
+ *
+ * So the seed happens where the member is actually looking: /profile prefills the name
+ * field from the sign-in credential and saves it with one signature the member asked
+ * for by pressing Save.
  */
 export function WalletRegistrar() {
   const account = useActiveAccount();
   const wallet = useActiveWallet();
   const admin = useAdminWallet();
-  const { data: profiles } = useProfiles({ client });
   const recorded = useRef(new Set<string>());
-  const nameSeeded = useRef(new Set<string>());
 
   useEffect(() => {
     if (!account) return;
@@ -47,51 +54,6 @@ export function WalletRegistrar() {
       // Best-effort by design.
     });
   }, [account, wallet, admin]);
-
-  useEffect(() => {
-    if (!account || profiles === undefined) return;
-    const address = account.address;
-    if (nameSeeded.current.has(address)) return;
-
-    const credential = credentialNameFromProfiles(profiles);
-    if (!credential) {
-      // Profiles loaded; this login has nothing useful (typical for X-only).
-      nameSeeded.current.add(address);
-      return;
-    }
-
-    nameSeeded.current.add(address);
-
-    void (async () => {
-      try {
-        const res = await fetch(
-          `/api/me?orgId=${ORG_ID}&address=${address}`,
-          { cache: "no-store" }
-        );
-        if (!res.ok) {
-          nameSeeded.current.delete(address);
-          return;
-        }
-        const json = (await res.json()) as {
-          profile?: { displayName?: string };
-        };
-        if (json.profile?.displayName) return;
-
-        const put = await fetch("/api/me", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            orgId: String(ORG_ID),
-            address,
-            displayName: credential,
-          }),
-        });
-        if (!put.ok) nameSeeded.current.delete(address);
-      } catch {
-        nameSeeded.current.delete(address);
-      }
-    })();
-  }, [account, profiles]);
 
   return null;
 }
