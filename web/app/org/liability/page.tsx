@@ -120,7 +120,11 @@ function Liability() {
       </StatRow>
 
       <section>
-        <SectionTitle>Liability over time</SectionTitle>
+        <SectionTitle
+          action={ledger.data?.partial ? <Pill tone="warn">Recent activity only</Pill> : null}
+        >
+          Liability over time
+        </SectionTitle>
         <Card>
           {ledger.loading && !ledger.data ? (
             <div className="grid place-items-center py-24">
@@ -129,7 +133,31 @@ function Liability() {
           ) : ledger.error ? (
             <ErrorNote>{ledger.error}</ErrorNote>
           ) : (
-            <LiabilityChart points={ledger.data?.points ?? []} capKES={cap} />
+            <>
+              {/*
+                A truncated event scan does not draw a shorter line, it draws a lower one.
+                When the indexed path is down, lib/events.ts falls back to walking blocks
+                and reaches back only ~28 hours; this curve is a running total accumulated
+                from zero over whatever events that walk returned, so it opens near zero
+                outstanding and renders a business that owes hundreds of thousands as
+                owing nothing. An owner reading that would conclude their liability had
+                been settled. The stat above it is read from the contract's own
+                issuedKES/redeemedKES and stays correct, which is what this note points at.
+              */}
+              {ledger.data?.partial ? (
+                <p className="mb-4 rounded-xl border border-amber-glow/40 bg-amber-glow/5 px-3 py-2 text-sm text-mist-400">
+                  <span className="font-semibold text-amber-glow">
+                    Showing about the last day only.
+                  </span>{" "}
+                  Avalanche&apos;s history service is not answering, so this chart was
+                  rebuilt by reading recent blocks and it starts counting from zero
+                  part-way through your campaign — the line is lower than your real
+                  liability. The outstanding figure above comes straight from the contract
+                  and is correct. The full curve comes back on its own.
+                </p>
+              ) : null}
+              <LiabilityChart points={ledger.data?.points ?? []} capKES={cap} />
+            </>
           )}
         </Card>
       </section>
