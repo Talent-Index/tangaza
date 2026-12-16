@@ -18,7 +18,7 @@ import {
 } from "@/lib/hooks";
 import { contract } from "@/lib/client";
 import { SUBMIT_GAS } from "@/lib/gas";
-import { newProofSalt, proofHashOf } from "@/lib/proof";
+import { isProofSalt, newProofSalt, proofHashOf } from "@/lib/proof";
 import { awaitAccountDeployed, awaitSubmissionOnChain, findSubmissionOnChain } from "@/lib/recover-submission";
 import { FundsNotice } from "@/components/FundsGate";
 import { ProofImageField } from "@/components/ProofImageField";
@@ -116,10 +116,20 @@ function SubmitForm() {
    * than double-file it.
    * Re-minting the salt on any of those paths would hand the search a hash the first
    * attempt never signed, so it could only come back empty and we would file the
-   * submission twice. One salt therefore survives every retry and every re-press, and
-   * is only discarded once a submission has actually been filed — after which the next
-   * one mints its own, which is the entire point: two referrals by the same ambassador
-   * no longer carry the same fingerprint on-chain.
+   * submission twice.
+   *
+   * A ref alone is not enough to keep that promise, which is why the salt is written
+   * into the sessionStorage draft below as well. The mount it was minted in does not
+   * survive a reload, a backgrounded tab the browser evicts, or the full-page redirect
+   * a social login performs — and the timeout copy explicitly invites the member to
+   * come back and press Send again. With the salt gone and the proof restored, the
+   * next press would hash to something no transaction of theirs has ever carried, find
+   * nothing on-chain, and file the referral a second time: two ActivitySubmitted events,
+   * two queue rows, two approvals, two lots of gas, for one piece of work. So the salt
+   * outlives the page, not merely the press, and is discarded only once a submission has
+   * actually been filed — after which the next one mints its own, which is the entire
+   * point: two referrals by the same ambassador no longer carry the same fingerprint
+   * on-chain.
    */
   const proofSaltRef = useRef<string | null>(null);
   // Pressing Send while disconnected opens the connect dialog and remembers the
@@ -132,17 +142,45 @@ function SubmitForm() {
    * Social sign-in is a full-page redirect (see lib/client.ts), so a form filled
    * before "Continue with X" must survive leaving the page. The draft lives in
    * sessionStorage keyed by URL — restored after the round trip (post-hydration, so
-   * the server and first client render agree), cleared once the submission lands.
+   * the server and first client render agree), cleared once the submission lands. The
+   * proof salt travels with it rather than in the ref alone, because a draft that comes
+   * back without its salt is how one referral gets filed twice (see proofSaltRef above).
    */
   const draftKey = `submit-draft:${campaignSlug ?? orgId.toString()}`;
+  /**
+   * Writing the draft is its own function because submit() has to call it the instant it
+   * mints the salt, rather than wait for the effect below. The effect only fires when
+   * selectedId, proof, note or done change, and none of them change when a salt is
+   * minted — so a member whose first Send times out and who then reloads before touching
+   * the form again would come back to a draft with no salt in it, which is precisely the
+   * double-file this persistence exists to prevent.
+   */
+  const saveDraft = (proofSalt: string | null) => {
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({ selectedId, proof, note, proofSalt }));
+    } catch {
+      /* storage full or blocked — the draft is a courtesy */
+    }
+  };
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(draftKey);
       if (!raw) return;
-      const d = JSON.parse(raw) as { selectedId?: string; proof?: string; note?: string };
+      const d = JSON.parse(raw) as {
+        selectedId?: string;
+        proof?: string;
+        note?: string;
+        proofSalt?: unknown;
+      };
       if (d.selectedId) setSelectedId(d.selectedId);
       if (d.proof) setProof(d.proof);
       if (d.note) setNote(d.note);
+      // Guarded by isProofSalt because this value goes straight into a keccak hash and
+      // then into the submissions row: anything that is not 32 hex characters we minted
+      // is not a salt, and silently hashing it would produce a fingerprint the server
+      // cannot reproduce. A draft written before this change simply has no salt, so the
+      // next press mints one — the same first-press behaviour as any other new form.
+      if (isProofSalt(d.proofSalt)) proofSaltRef.current = d.proofSalt;
     } catch {
       /* a malformed draft is not worth an error — start blank */
     }
@@ -151,10 +189,11 @@ function SubmitForm() {
   useEffect(() => {
     try {
       if (done || (!proof && !note)) sessionStorage.removeItem(draftKey);
-      else sessionStorage.setItem(draftKey, JSON.stringify({ selectedId, proof, note }));
+      else saveDraft(proofSaltRef.current);
     } catch {
       /* storage full or blocked — the draft is a courtesy */
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey, selectedId, proof, note, done]);
 
   // Inside a campaign, only the engagements that campaign counts are offered.
@@ -243,23 +282,50 @@ function SubmitForm() {
        * off-chain; the chain records its fingerprint.
        */
       const proofUrl = proof.trim() || undefined;
-      if (!proofSaltRef.current) proofSaltRef.current = newProofSalt();
-      const proofSalt = proofSaltRef.current;
+      /**
+       * A salt already in hand means this press is not the first for this submission:
+       * either an earlier press in this mount minted it, or it came back with the draft
+       * after a reload or a social-login redirect. That distinction is what decides
+       * whether the chain is worth searching below, so it is captured before the mint.
+       */
+      const carriedSalt = proofSaltRef.current;
+      const proofSalt = carriedSalt ?? newProofSalt();
+      proofSaltRef.current = proofSalt;
+      // Persisted now, not on the next render: if this send times out and the member
+      // reloads, the salt has to still be with the draft or the retry hashes to
+      // something the first attempt never signed. See saveDraft above.
+      if (!carriedSalt) saveDraft(proofSalt);
       const proofHash = proofHashOf(proofUrl, proofSalt);
-      const onChain = { orgId, advocate: address, proofHash };
+      const onChain = {
+        orgId,
+        advocate: address,
+        proofHash,
+        // Narrows the match for rows written before the salt existed, whose hash is the
+        // bare proof URL and therefore not unique — a referral carries no URL at all.
+        activityType: selected.chainCategory,
+      };
 
       /**
        * A previous attempt may have made it on-chain after the client gave up: the
        * first tx from a smart account also deploys the account, and that op often
        * outlives the SDK's 120s wait. Check before sending a duplicate.
        *
+       * Only worth asking when the salt was already in hand, though. The hash commits
+       * to that salt, so on a genuine first press — a freshly minted salt that has
+       * never been signed, let alone broadcast — no ActivitySubmitted log on Avalanche
+       * can possibly carry it, and the lookup is eighteen sequential eth_getLogs
+       * round trips (100-block windows, all the public mainnet RPC allows) spent behind
+       * a silent "Preparing…" label to return null with certainty. Every first-time
+       * member used to pay that wait. Skipping it reorders no recovery: the AA10 branch
+       * and the timeout branch below run their own lookups, and by the time they do the
+       * salt has been sent, so a matching log can genuinely exist.
+       *
        * What makes this a check for *this* submission rather than any submission is
-       * the salt above. The lookup matches on (orgId, advocate, proofHash) alone, so
-       * while every referral hashed to keccak256("") it answered with whichever
-       * referral happened to be in the window — and we skipped a send that had never
-       * happened.
+       * the salt. The lookup matches on (orgId, advocate, proofHash), so while every
+       * referral hashed to keccak256("") it answered with whichever referral happened
+       * to be in the window — and we skipped a send that had never happened.
        */
-      let txHash = await findSubmissionOnChain(onChain).catch(() => null);
+      let txHash = carriedSalt ? await findSubmissionOnChain(onChain).catch(() => null) : null;
 
       const call = () =>
         prepareContractCall({
@@ -275,10 +341,12 @@ function SubmitForm() {
            * The number itself is SUBMIT_GAS rather than the round 300k it used to be,
            * because on mainnet a gas limit is no longer free. The EVM reserves
            * gasLimit × maxFeePerGas out of the wallet before it will accept the
-           * transaction and refunds the rest, so at a ~15-18 gwei cap the old limit
-           * demanded about 0.0075 AVAX of balance for a call that burns ~75k — and the
-           * funds gate, sized against a different number entirely, waved through
-           * wallets that could not cover it. One constant now sets both. See lib/gas.ts.
+           * transaction and refunds the rest, so at the 25 gwei cap lib/gas.ts assumes
+           * the old 300k limit tied up 0.0075 AVAX of balance for an inner call measured
+           * at 32,982 gas (the userOp wrapper around it is what the remaining headroom
+           * is for) — while the funds gate, sized against a different number entirely,
+           * waved through any wallet holding 0.001. One constant now sets both. See
+           * lib/gas.ts.
            */
           gas: SUBMIT_GAS,
         });
@@ -383,8 +451,12 @@ function SubmitForm() {
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error ?? "Could not submit");
 
-      // Filed. Nothing is left to recover under this fingerprint, so the next
-      // submission from this form starts with a fresh one.
+      // Filed: nothing is left to recover under this fingerprint. In practice the form
+      // is finished the moment setDone runs below — it swaps in the receipt and the page
+      // navigates away — so what actually gives referral #2 its own fingerprint is the
+      // next mount finding no salt in the draft, which the effect above sees to by
+      // clearing the draft once `done` is set. This line is the belt to that braces:
+      // whatever else happens in this mount, a salt already on-chain is not reused.
       proofSaltRef.current = null;
       setDone(txHash);
       success("Activity submitted — waiting for approval");
