@@ -10,7 +10,12 @@ import {
 import { pledgeMessage } from "@/lib/pledge";
 import { isLocationType } from "@/lib/types";
 import { canAutoRegister, registerOrgOnChain } from "@/lib/registrar";
-import { requireOwner, verifySignedText } from "@/lib/verify";
+import {
+  SIGNED_AT_REQUIRED,
+  isUsableSignedAt,
+  requireOwner,
+  verifySignedText,
+} from "@/lib/verify";
 import { OUTREACH_ACTIONS } from "@/lib/outreach-action";
 
 /**
@@ -29,9 +34,33 @@ import { OUTREACH_ACTIONS } from "@/lib/outreach-action";
 
 export const dynamic = "force-dynamic";
 
-/** The ?approver= read is unauthenticated: a phone number is for the platform, not the page. */
+/** A phone number is for the platform to call on, not for any page to render. */
 function withoutPhone<T extends { contactPhone?: string }>(a: T): Omit<T, "contactPhone"> {
   const { contactPhone: _phone, ...rest } = a;
+  return rest;
+}
+
+/**
+ * What the ?approver= read answers with, which is less than the row holds.
+ *
+ * That read is unauthenticated, and the obvious objection — "you need to know the
+ * approver address" — is not a defence at all: every registered business's approver is
+ * readable from the contract by anyone, through the same `getOrg` call lib/verify.ts
+ * makes. Knowing an approver address therefore means knowing nothing special, so the
+ * answer has to be sized for a stranger rather than for the applicant.
+ *
+ * Everything left in is already published elsewhere for a registered business: the name,
+ * cap, approver and orgId come straight off the chain, and the location, street address
+ * and social handles are what GET /api/org serves to every visitor of the business's
+ * page. The contact email and the pledge signature are not published anywhere, are not
+ * rendered by the portal that calls this (components/org/Shell.tsx uses name, status and
+ * orgId), and an email address is the one field here that turns a list of businesses
+ * into a list of people to mail — so they come out.
+ */
+function applicantView<
+  T extends { contactPhone?: string; contactEmail?: string; signature?: string },
+>(a: T): Omit<T, "contactPhone" | "contactEmail" | "signature"> {
+  const { contactPhone: _phone, contactEmail: _email, signature: _signature, ...rest } = a;
   return rest;
 }
 
@@ -46,15 +75,24 @@ function handle(v: unknown): string | undefined {
 export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
 
-  // ?approver= scopes the answer to one wallet's own pledges, which is what the business
-  // portal asks for. Without it this is the platform's queue.
+  /**
+   * ?approver= scopes the answer to one wallet's own pledges, which is what the business
+   * portal asks for. Without it this is the platform's queue.
+   *
+   * Still unauthenticated, because the portal polls it before the applicant has any org
+   * to sign an approver action against — a business that has just signed its pledge is a
+   * "visitor" to the contract, and this read is how the portal knows to say "you are
+   * being registered" rather than "no business on this wallet". What it answers with is
+   * narrowed instead: see applicantView for which columns a stranger holding an on-chain
+   * approver address gets, and which ones they no longer do.
+   */
   const approver = params.get("approver");
   if (approver) {
     if (!isAddress(approver)) {
       return NextResponse.json({ error: "approver must be an address" }, { status: 400 });
     }
     return NextResponse.json({
-      applications: (await listApplicationsForApprover(approver)).map(withoutPhone),
+      applications: (await listApplicationsForApprover(approver)).map(applicantView),
     });
   }
 
@@ -150,12 +188,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Say what you'll give the community" }, { status: 400 });
   }
 
+  // Checked before the pledge text is assembled: pledgeMessage ends with
+  // `new Date(ts).toISOString()`, and a body with no `ts` makes that `new Date(NaN)`,
+  // which throws RangeError while the argument to verifySignedText is still being built.
+  // The verifier's own guard would never run, so an application posted without a
+  // timestamp came back as HTTP 500 rather than as "this is not signed".
+  const signedAt = Number(ts);
+  if (!isUsableSignedAt(signedAt)) {
+    return NextResponse.json({ error: SIGNED_AT_REQUIRED }, { status: 401 });
+  }
+
   const message = pledgeMessage({
     name: name.trim(),
     approverAddress,
     emissionCapKes: emissionCapKes as number,
     pledge: pledge.trim(),
-    ts: Number(ts),
+    ts: signedAt,
   });
 
   // The signature has to come from the same wallet that will hold approval rights —
@@ -164,7 +212,7 @@ export async function POST(req: NextRequest) {
     address: approverAddress,
     message,
     signature: signature ?? "",
-    ts: Number(ts),
+    ts: signedAt,
   });
 
   if (!verdict.ok) {
