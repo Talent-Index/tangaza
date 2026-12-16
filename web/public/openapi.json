@@ -58,7 +58,7 @@
     "/api/activities": {
       "get": {
         "summary": "One scope's submissions queue — pass orgId or advocate",
-        "description": "A read has to say whose queue it is asking for: orgId gives a business's approval queue, advocate gives one wallet's own history. A call with neither is rejected with 400 rather than answered with every submission on the platform — the rows carry proof URLs, members' display names and free-text notes, none of which are public.",
+        "description": "A read has to say whose queue it is asking for: orgId gives a business's approval queue, advocate gives one wallet's own history. A call with neither is rejected with 400 rather than answered with every submission on the platform. Naming a scope is all it takes — the rule stops a bulk harvest, it is not a permission check — so be deliberate with what comes back: the rows carry proof URLs, members' display names and free-text notes, which for a referral engagement is the referred friend's name. orgId must be a whole number no larger than 9223372036854775807; anything else is 400.",
         "parameters": [
           { "name": "orgId", "in": "query", "schema": { "type": "string" }, "description": "required unless advocate is given" },
           { "name": "advocate", "in": "query", "schema": { "type": "string" }, "description": "required unless orgId is given" },

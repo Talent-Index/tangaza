@@ -22,9 +22,11 @@ Contract: `0xCaB8Ff6a00479dAB55D89e8916Da5D3C626AA97C` (verified on Snowtrace)
 | `GET /api/activities?advocate=0x…` | one wallet's own submission history |
 
 The queue read has to name a scope — `orgId` or `advocate`, and a call with neither is
-400, not the whole platform's submissions. Those rows carry proof photo URLs, members'
-display names and a free-text note that for a referral is the referred friend's name,
-so there is nothing public to return.
+400 rather than the whole platform's submissions. Naming one is all it takes, though:
+the scope rule stops a bulk harvest, it is not a permission check (§4). Be deliberate
+about what you do with what comes back — those rows carry proof photo URLs, members'
+display names and a free-text note that for a referral engagement is the referred
+friend's name.
 
 Or skip the API entirely: all reward state is on-chain. `getOrg`, `getAdvocate`,
 `creditsOf`, `outstandingLiabilityKES` are `view` functions on the verified contract,
