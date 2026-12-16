@@ -4,7 +4,7 @@ import { resumeAmbassadorPayouts } from "@/lib/payments/hooks";
 import { normalizeKenyanPhone } from "@/lib/payments/phone";
 import { getAdvocateProfile, setAdvocateDisplayName, setAdvocateMpesaPhone } from "@/lib/store";
 import { ADVOCATE_ACTIONS, advocateActionMessage } from "@/lib/advocate-action";
-import { verifySignedText } from "@/lib/verify";
+import { SIGNED_AT_REQUIRED, isUsableSignedAt, verifySignedText } from "@/lib/verify";
 
 /**
  * What an advocate has told us about themselves — their name and, if they linked one,
@@ -77,16 +77,31 @@ export async function PUT(req: NextRequest) {
     );
   }
 
+  /**
+   * The timestamp is checked before the message is built, not only inside the verifier.
+   *
+   * advocateActionMessage embeds `new Date(ts).toISOString()`, and it is evaluated as an
+   * argument to verifySignedText — so a body whose auth block has no `ts` at all
+   * (`Number(undefined)` is NaN) threw RangeError while that argument list was being
+   * assembled, and this route answered HTTP 500 to a request that is simply not signed.
+   * An unsigned request deserves a 401, and the verifier's own guard only gets to say so
+   * once the message it is handed exists — so the check has to happen out here as well.
+   */
+  const signedAt = Number(auth.ts);
+  if (!isUsableSignedAt(signedAt)) {
+    return NextResponse.json({ error: SIGNED_AT_REQUIRED }, { status: 401 });
+  }
+
   const verdict = await verifySignedText({
     address: auth.address,
     message: advocateActionMessage({
       orgId: String(orgId),
       address: auth.address,
       action,
-      ts: Number(auth.ts),
+      ts: signedAt,
     }),
     signature: auth.signature ?? "",
-    ts: Number(auth.ts),
+    ts: signedAt,
   });
 
   if (!verdict.ok) {
