@@ -5,15 +5,18 @@ import { useActiveAccount, useAdminWallet } from "thirdweb/react";
 import { eth_getBalance, getRpcClient } from "thirdweb/rpc";
 import { CHAIN } from "./chain";
 import { client } from "./client";
+import { MIN_ACTION_AVAX, MIN_ACTION_WEI } from "./gas";
 import { useChainTick } from "./live";
 
 /**
- * Skin in the game: acting here requires holding a little AVAX.
+ * Can this wallet pay for the thing it is about to do?
  *
- * Every transaction pays its own (tiny) gas — there is no sponsorship; see
- * lib/client.ts. The gate makes that failure mode legible: requiring a funded wallet
- * before submitting or approving keeps drive-by spam out of the queue and means a
- * transaction never dies mid-flight for want of a fraction of a cent.
+ * Every transaction pays its own gas — there is no sponsorship; see lib/client.ts.
+ * Before a node will even accept a transaction it reserves the whole gas limit at the
+ * fee cap out of the sender's balance, so the question is not "does this wallet hold
+ * some AVAX" but "does it hold what this send reserves". Asking it here, against the
+ * figures in lib/gas.ts, is what keeps a submission from dying at the node with a raw
+ * insufficient-funds error the UI has nothing useful to say about.
  *
  * What counts: the balance of the account the app acts as (the smart account, whose
  * address the UI shows) plus, for browser-wallet users, the wallet that signs behind
@@ -24,13 +27,18 @@ import { useChainTick } from "./live";
  */
 
 /**
- * 0.001 AVAX, in wei. Gas on Fuji is measured in trillionths of an AVAX, so even
- * this covers thousands of transactions with room for a fee spike — the gate's job
- * is skin in the game, not a gas budget, and the in-app faucet drips 5× this so one
- * top-up clears the gate with margin.
+ * The floor, re-exported from lib/gas.ts so there is exactly one place where the
+ * number lives.
+ *
+ * It used to be declared here as a flat 0.001 AVAX, on the reasoning that gas on Fuji
+ * is measured in trillionths of an AVAX. On mainnet that was no longer a gate at all:
+ * a submission reserves ~0.0038 AVAX before the node will accept it, so every wallet
+ * between 0.001 and that reservation was told it was ready and then had its
+ * transaction rejected with a raw insufficient-funds error. Importers keep using
+ * MIN_ACTION_WEI and MIN_ACTION_AVAX from here; both now come from the gas costs the
+ * chain actually charges.
  */
-export const MIN_ACTION_WEI = 1_000_000_000_000_000n;
-export const MIN_ACTION_AVAX = "0.001";
+export { MIN_ACTION_AVAX, MIN_ACTION_WEI };
 
 export interface FundsEntry {
   label: string;
@@ -44,6 +52,14 @@ export interface FundsGate {
   /** Still on the first read — don't flash the warning before knowing. */
   loading: boolean;
   totalWei: bigint;
+  /**
+   * What this gate was asked for, so the card can name the real number instead of a
+   * constant. An approval screen gating on a weight-20 batch and a submit screen
+   * gating on one activity are both "not enough AVAX", but they are not the same
+   * amount, and telling someone to find 0.0057 when the send needs 0.0755 wastes a
+   * trip to the exchange.
+   */
+  requiredWei: bigint;
   entries: FundsEntry[];
   refresh: () => void;
 }
@@ -54,7 +70,14 @@ export function formatAvax(wei: bigint): string {
   return `${whole}.${frac.toString().padStart(4, "0")}`;
 }
 
-export function useFundsGate(): FundsGate {
+/**
+ * `requiredWei` is what the screen is about to spend, from lib/gas.ts — MIN_SUBMIT_WEI
+ * on the submit page, minApproveWei(entries) on the approval queue. Callers that have
+ * nothing specific in mind get the floor, which is the cheapest action in the product;
+ * that is the honest default but it is only a floor, and a screen that gates on it
+ * while sending something dearer will let the wallet through and then fail on-chain.
+ */
+export function useFundsGate(requiredWei: bigint = MIN_ACTION_WEI): FundsGate {
   const account = useActiveAccount();
   const adminWallet = useAdminWallet();
 
@@ -131,5 +154,5 @@ export function useFundsGate(): FundsGate {
   }));
   const totalWei = entries.reduce((sum, e) => sum + e.wei, 0n);
 
-  return { ok: totalWei >= MIN_ACTION_WEI, loading, totalWei, entries, refresh };
+  return { ok: totalWei >= requiredWei, loading, totalWei, requiredWei, entries, refresh };
 }
