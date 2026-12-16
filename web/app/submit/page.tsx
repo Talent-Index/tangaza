@@ -126,10 +126,15 @@ function SubmitForm() {
    * next press would hash to something no transaction of theirs has ever carried, find
    * nothing on-chain, and file the referral a second time: two ActivitySubmitted events,
    * two queue rows, two approvals, two lots of gas, for one piece of work. So the salt
-   * outlives the page, not merely the press, and is discarded only once a submission has
-   * actually been filed — after which the next one mints its own, which is the entire
-   * point: two referrals by the same ambassador no longer carry the same fingerprint
-   * on-chain.
+   * outlives the page, not merely the press.
+   *
+   * What it must not outlive is the submission attempt it was minted for. Filing one ends
+   * that attempt, and so does the form ceasing to describe it — a different engagement
+   * picked, different evidence attached. A salt that survives those changes is reused by
+   * a submission it was never minted for, which for an engagement carrying no proof URL
+   * (a referral) means referral #2 hashes to exactly referral #1's fingerprint: the
+   * collision this salt exists to remove, rebuilt one layer up out of the persistence
+   * that was meant to protect it. See discardProofSalt below for where that ends.
    */
   const proofSaltRef = useRef<string | null>(null);
   // Pressing Send while disconnected opens the connect dialog and remembers the
@@ -195,6 +200,62 @@ function SubmitForm() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey, selectedId, proof, note, done]);
+
+  /**
+   * Ends this attempt's claim on its salt.
+   *
+   * A salt is only meaningful in company: what the chain holds is keccak(salt | proofUrl)
+   * under one engagement type, and (orgId, advocate, that hash, that type) is what both
+   * recovery lookups match on. So once the form names a different engagement or different
+   * evidence, the carried salt cannot name any transaction this member has ever sent. It
+   * then costs two things and buys nothing — eighteen sequential eth_getLogs windows
+   * spent establishing that a hash nobody ever signed is indeed not on-chain, and, where
+   * the engagement carries no proof URL to tell two submissions apart, a second referral
+   * whose fingerprint is identical to the first's. The lookup would answer that second
+   * press with the first referral's log, we would skip a send that never happened, and
+   * one on-chain event would again stand for two pieces of work.
+   *
+   * Only the ref is cleared here. Every caller changes selectedId or proof in the same
+   * event, so the draft effect above fires on that change and rewrites the stored draft
+   * without a salt in it — no second write needed, unlike the mint in submit(), which
+   * changes none of that effect's dependencies.
+   *
+   * Editing the note deliberately does not come through here. The note is not part of the
+   * hash, so a member who tidies their description between a timed-out press and the
+   * retry the error copy asks them for is still retrying the same submission; dropping
+   * the salt there would hand awaitSubmissionOnChain a hash the first attempt never
+   * signed and file the activity twice.
+   */
+  const discardProofSalt = () => {
+    proofSaltRef.current = null;
+  };
+
+  /**
+   * Choosing a different engagement starts a different submission: the proof field is
+   * emptied because that evidence belonged to the old one, and the salt goes with it for
+   * the same reason. Re-picking the engagement that is already selected leaves all three
+   * alone — a radio only reports becoming checked, so this costs nothing, and it keeps the
+   * proof and its salt in step rather than wiping one and keeping the other.
+   */
+  const chooseEngagement = (id: string) => {
+    if (id === selectedId) return;
+    discardProofSalt();
+    setSelectedId(id);
+    setProof("");
+  };
+
+  /**
+   * New evidence, new submission. Every member-driven change to the proof goes through
+   * here — the URL field, a finished upload, and the photo field's "Replace", which hands
+   * back "" — so none of them can leave the previous attempt's salt attached to evidence
+   * it was never minted for. Restoring the draft on mount sets `proof` directly instead,
+   * because that is the one case that must keep the salt: the same attempt coming back
+   * from a reload or the social-login redirect.
+   */
+  const changeProof = (next: string) => {
+    if (next !== proof) discardProofSalt();
+    setProof(next);
+  };
 
   // Inside a campaign, only the engagements that campaign counts are offered.
   const allTypes = engagements.data ?? [];
@@ -585,10 +646,7 @@ function SubmitForm() {
               key={type.id}
               type={type}
               active={type.id === selectedId}
-              onSelect={() => {
-                setSelectedId(type.id);
-                setProof("");
-              }}
+              onSelect={() => chooseEngagement(type.id)}
             />
           ))}
         </div>
@@ -608,7 +666,7 @@ function SubmitForm() {
             {selected.proofKind === "screenshot" ? "Photo proof" : "Link to your proof"}
           </label>
           {selected.proofKind === "screenshot" ? (
-            <ProofImageField value={proof} onChange={setProof} />
+            <ProofImageField value={proof} onChange={changeProof} />
           ) : (
             <input
               id="proof"
@@ -616,7 +674,7 @@ function SubmitForm() {
               inputMode="url"
               required
               value={proof}
-              onChange={(e) => setProof(e.target.value)}
+              onChange={(e) => changeProof(e.target.value)}
               placeholder={proofHint(selected.proofKind)}
               className="w-full rounded-xl border border-ink-700 bg-ink-850 px-4 py-3 text-sm outline-none placeholder:text-mist-500 focus:border-crimson-500"
             />
