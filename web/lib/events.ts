@@ -3,6 +3,7 @@ import { eth_blockNumber, eth_getTransactionReceipt, getRpcClient } from "thirdw
 import { listContractTxHashes } from "./avacloud";
 import { CHAIN } from "./chain";
 import { client, contract } from "./client";
+import { IS_MAINNET } from "./rpc";
 
 /**
  * Event indexing, jam-grade: poll `getContractEvents` in block windows and fold the
@@ -10,20 +11,41 @@ import { client, contract } from "./client";
  * single pilot org; swap for a real indexer before you have thousands of advocates.
  */
 
-const DEPLOY_BLOCK = BigInt(process.env.NEXT_PUBLIC_DEPLOY_BLOCK ?? "0");
+// The block TangazaRewards was deployed in: no block before it can carry one of our
+// events, so it is the only honest floor for a scan. NEXT_PUBLIC_DEPLOY_BLOCK is the
+// real source (contracts/scripts/deploy.ts prints the line to paste), but a production
+// build that forgot it used to fall all the way back to genesis, which on mainnet is
+// millions of blocks of nothing. MAINNET_DEPLOY_BLOCK is the `blockNumber` recorded for
+// the `avalanche` entry in contracts/deployments.json — re-read it from that file if the
+// contract is ever redeployed, and do not guess it.
+const MAINNET_DEPLOY_BLOCK = 99_458_074n;
+const CONFIGURED_DEPLOY_BLOCK = BigInt(process.env.NEXT_PUBLIC_DEPLOY_BLOCK ?? "0");
+const DEPLOY_BLOCK =
+  CONFIGURED_DEPLOY_BLOCK > 0n
+    ? CONFIGURED_DEPLOY_BLOCK
+    : IS_MAINNET
+      ? MAINNET_DEPLOY_BLOCK
+      : 0n;
 
 // Public RPCs cap eth_getLogs ranges. Avalanche's MAINNET endpoint rejects anything over
-// 100 blocks (Fuji's allowed 1000), and thirdweb falls back to exactly that RPC whenever
-// Insight is unavailable — a bigger window here meant every event reader broke the moment
-// Insight blinked (and npm run verify, which always runs without an Origin header, broke
-// every time). 100 works on both paths; it only costs speed on the fallback scan.
+// 100 blocks, and thirdweb falls back to exactly that RPC whenever Insight is unavailable
+// — a bigger window here meant every event reader broke the moment Insight blinked (and
+// npm run verify, which always runs without an Origin header, broke every time). 100 is
+// inside every endpoint's cap we have met; it only costs speed on the fallback scan.
 const WINDOW = 100n;
 
-// Safety net for an unset NEXT_PUBLIC_DEPLOY_BLOCK. Fuji is millions of blocks deep,
-// so scanning from genesis in 2000-block windows means thousands of sequential RPC
-// calls and a dashboard that never finishes loading. At ~2s per block this covers
-// roughly the last 28 hours — enough for a jam deployment, and loud about it.
-const MAX_LOOKBACK = 50_000n;
+// How far back a fallback scan is allowed to reach. This is the bound that keeps the
+// fallback from taking the page down with it: mainnet is roughly 3.7 million blocks past
+// the deployment, and 100-block windows over that is ~37,000 sequential getContractEvents
+// calls, which no browser tab finishes. Worse, the ledger hooks re-poll every 20 seconds
+// and never abort the previous load, so each tick used to stack another unfinishable scan
+// until the public RPC rate-limited everything else the page needed. 500 windows is
+// ~50,000 blocks, around the last 28 hours of 2-second C-Chain blocks: long enough to
+// cover anything that happened while the Data API was down, short enough to complete. The
+// Data API path above is the one that sees the contract's whole history; this one is a
+// stopgap and says so in the console when it truncates.
+const MAX_SCAN_WINDOWS = 500n;
+const MAX_LOOKBACK = WINDOW * MAX_SCAN_WINDOWS;
 
 export const rewardEarnedEvent = prepareEvent({
   signature:
@@ -57,9 +79,10 @@ type PreparedEvent = ReturnType<typeof prepareEvent>;
  *
  * The primary path asks AvaCloud's Data API for the contract's transaction list
  * (already indexed, one call) and reads those receipts: work proportional to what the
- * contract has actually done, immune to the RPC's 1000-block eth_getLogs cap, and not
+ * contract has actually done, immune to the RPC's 100-block eth_getLogs cap, and not
  * dependent on thirdweb Insight being up. The window scan below survives as the
- * fallback so an AvaCloud outage costs speed, not data.
+ * fallback so an AvaCloud outage costs speed, not data — though only the last
+ * MAX_LOOKBACK blocks of it, which is the price of a fallback that finishes.
  */
 export async function fetchEvents(events: PreparedEvent[]) {
   try {
@@ -94,20 +117,61 @@ async function fetchEventsViaDataApi(events: PreparedEvent[]) {
   return out;
 }
 
-async function fetchEventsByScanning(events: PreparedEvent[]) {
+type ScannedLogs = Awaited<ReturnType<typeof getContractEvents>>;
+
+/**
+ * What a completed scan found, and the block it had reached, per set of events asked
+ * for. The ledger hooks re-poll every 20 seconds, so without this each tick re-walked
+ * the same 500 windows to rediscover the same logs; with it, the second tick scans only
+ * the ~10 blocks that are new. Nothing here needs reorg handling: the C-Chain finalises
+ * a block before eth_blockNumber reports it, so a log we have read cannot un-happen.
+ */
+const scanned = new Map<string, { upTo: bigint; logs: ScannedLogs }>();
+
+/** Scans in progress, so a poll tick joins the running scan instead of starting a rival one. */
+const scansInFlight = new Map<string, Promise<ScannedLogs>>();
+
+/** topic0 per event, which is exactly what makes two callers' event sets the same scan. */
+const scanKey = (events: PreparedEvent[]) => events.map((e) => e.hash).join(",");
+
+function fetchEventsByScanning(events: PreparedEvent[]) {
+  const key = scanKey(events);
+
+  // useAsync's cleanup only suppresses setState; it cannot abort a loop that is already
+  // running (lib/hooks.ts). So the guard has to live here, or a 20-second poll on a slow
+  // scan simply runs two of them, then three.
+  const running = scansInFlight.get(key);
+  if (running) return running;
+
+  const scan = scanWindows(key, events).finally(() => {
+    scansInFlight.delete(key);
+  });
+  scansInFlight.set(key, scan);
+  return scan;
+}
+
+async function scanWindows(key: string, events: PreparedEvent[]): Promise<ScannedLogs> {
   const rpc = getRpcClient({ client, chain: CHAIN });
   const latest = await eth_blockNumber(rpc);
 
-  let start = DEPLOY_BLOCK;
-  if (start === 0n) {
-    start = latest > MAX_LOOKBACK ? latest - MAX_LOOKBACK : 0n;
+  const floor = latest > MAX_LOOKBACK ? latest - MAX_LOOKBACK : 0n;
+  const earliest = DEPLOY_BLOCK > floor ? DEPLOY_BLOCK : floor;
+
+  const previous = scanned.get(key);
+  const out: ScannedLogs = previous ? [...previous.logs] : [];
+  // Resume where the last completed scan stopped; only a first scan pays the full walk.
+  const start = previous && previous.upTo >= earliest ? previous.upTo + 1n : earliest;
+
+  if (!previous && earliest > DEPLOY_BLOCK) {
     console.warn(
-      `[ubu-tangaza] NEXT_PUBLIC_DEPLOY_BLOCK is unset — only scanning the last ${MAX_LOOKBACK} blocks (from ${start}). ` +
-        `Set it from contracts/deployments.json or older rewards will be missing from the dashboards.`
+      `[ubu-tangaza] Block scanning only reaches back ${MAX_LOOKBACK} blocks (from ${earliest}), ` +
+        `so anything older is missing from this view until the AvaCloud Data API answers again.` +
+        (CONFIGURED_DEPLOY_BLOCK > 0n
+          ? ""
+          : " NEXT_PUBLIC_DEPLOY_BLOCK is also unset — set it from contracts/deployments.json.")
     );
   }
 
-  const out: Awaited<ReturnType<typeof getContractEvents>> = [];
   for (let from = start; from <= latest; from += WINDOW) {
     const to = from + WINDOW - 1n > latest ? latest : from + WINDOW - 1n;
     const batch = await getContractEvents({
@@ -118,6 +182,8 @@ async function fetchEventsByScanning(events: PreparedEvent[]) {
     });
     out.push(...batch);
   }
+
+  scanned.set(key, { upTo: latest, logs: out });
   return out;
 }
 
