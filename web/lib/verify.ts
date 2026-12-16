@@ -33,8 +33,38 @@ const publicClient = createPublicClient({
   transport: http(RPC_URL),
 });
 
-/** How stale a signature may be. Long enough for a slow phone, short enough to matter. */
+/**
+ * How stale a signature may be. Long enough for a slow phone, short enough to matter.
+ *
+ * The timestamp lives inside the signed message, stamped by the signer's own device,
+ * and the signature covers it — so a browser cannot correct it after the fact. A budget
+ * Android with automatic date and time switched off, or one that spent a week with a
+ * flat battery, is routinely wrong by hours, and comparing that against the server's
+ * clock used to lock its owner out of every approver write with "please try again",
+ * advice that reproduces the same skew forever. Widening the window until such a phone
+ * fits is not the fix either: the window is the only thing limiting how long a captured
+ * signature stays usable.
+ *
+ * So the window stays and is split in two. A signature may be up to SIGNATURE_WINDOW_MS
+ * old, because a slow request on a slow network genuinely takes time, but only
+ * FUTURE_SKEW_MS ahead of us, because nothing legitimate signs for later — that side
+ * only has to absorb the small drift of a phone that is otherwise set correctly. And
+ * when the gap is wider than any network delay could explain, the refusal names the
+ * device clock instead of asking for a retry that cannot work.
+ */
 export const SIGNATURE_WINDOW_MS = 5 * 60 * 1000;
+export const FUTURE_SKEW_MS = 2 * 60 * 1000;
+const CLOCK_IS_WRONG_MS = 10 * 60 * 1000;
+
+/** "7 minutes", "4 hours", "2 days" — enough for someone to recognise their own clock. */
+function roughly(ms: number): string {
+  const minutes = Math.max(Math.round(ms / 60_000), 1);
+  if (minutes < 90) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `${hours} hour${hours === 1 ? "" : "s"}`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
 
 export type VerifyResult = { ok: true } | { ok: false; reason: string };
 
@@ -77,8 +107,27 @@ export async function verifySignedText(p: {
   ts: number;
 }): Promise<VerifyResult> {
   if (!p.signature) return { ok: false, reason: "Signature is required" };
-  if (!Number.isFinite(p.ts)) return { ok: false, reason: "Signed-at timestamp is required" };
-  if (Math.abs(Date.now() - p.ts) > SIGNATURE_WINDOW_MS) {
+  // A zero or negative timestamp is a missing one that survived a Number() cast, not a
+  // signature from 1970 — say so, rather than telling the caller their clock is decades
+  // behind ours, which is what the skew message below would otherwise conclude.
+  if (!Number.isFinite(p.ts) || p.ts <= 0) {
+    return { ok: false, reason: "Signed-at timestamp is required" };
+  }
+  const ageMs = Date.now() - p.ts;
+  const fromTheFuture = ageMs < -FUTURE_SKEW_MS;
+  if (ageMs > SIGNATURE_WINDOW_MS || fromTheFuture) {
+    const gap = Math.abs(ageMs);
+    // A timestamp ahead of ours is a clock whatever its size, because nothing signs for
+    // later; one behind ours is a slow request up to a point, and past that point it is
+    // a clock as well. Only the slow request is worth trying again.
+    if (fromTheFuture || gap > CLOCK_IS_WRONG_MS) {
+      return {
+        ok: false,
+        reason:
+          `Your device's clock is ${roughly(gap)} ${ageMs > 0 ? "behind" : "ahead of"} ours, ` +
+          "so we can't tell when you signed. Set its date and time to automatic, then sign again.",
+      };
+    }
     return { ok: false, reason: "That signature has expired — please try again" };
   }
 
@@ -269,13 +318,22 @@ const ACTIVITY_APPROVED = parseAbiItem(
  * go and look.
  *
  * Matching on proofHash is what stops one genuine approval being replayed to close out
- * a different submission — the hash commits to that submission's own proof.
+ * a different submission, and it only works because the hash commits to a per-submission
+ * salt as well as the proof (see lib/proof.ts). Without the salt a referral — which
+ * carries no proof URL at all — hashed to keccak256("") like every other referral by
+ * that member under that org, so one real approval receipt satisfied this check for all
+ * of their other pending rows, and each replay added an approved submission to the
+ * ledger the business is told it owes against. The salt is read from the stored row, so
+ * a receipt only ever matches the one submission it was sent for. Rows written before
+ * migration 026 have no salt and fall back to the unsalted hash, which is still exactly
+ * what their transaction recorded.
  */
 export async function verifyApprovalReceipt(p: {
   txHash: string;
   orgId: string;
   advocate: string;
   proofUrl: string;
+  proofSalt?: string;
 }): Promise<VerifyResult> {
   if (!/^0x[0-9a-fA-F]{64}$/.test(p.txHash)) {
     return { ok: false, reason: "That is not a transaction hash" };
@@ -300,8 +358,9 @@ export async function verifyApprovalReceipt(p: {
     return { ok: false, reason: "That transaction approved nothing" };
   }
 
-  // Computed exactly as the org surface computes it before sending the transaction.
-  const expected = proofHashOf(p.proofUrl);
+  // Computed exactly as the org surface computes it before sending the transaction,
+  // salt included — the org page reads the salt off the queue row it is approving.
+  const expected = proofHashOf(p.proofUrl, p.proofSalt);
   const advocate = p.advocate.toLowerCase();
 
   const match = logs.some(
@@ -338,12 +397,18 @@ const ACTIVITY_SUBMITTED = parseAbiItem(
  * One tx could in principle back two POST bodies with the same proof — accepted: the
  * org's manual approval is the gate on anything that pays, and duplicate queue rows
  * with identical proof are visible to the reviewer.
+ *
+ * The salt has to be carried through here as well, because the advocate's wallet hashed
+ * it into the proofHash their transaction recorded; verifying without it would compute a
+ * different hash and reject a submission that genuinely landed. Submissions from clients
+ * that send no salt keep verifying against the unsalted hash.
  */
 export async function verifySubmissionReceipt(p: {
   txHash: string;
   orgId: string;
   advocate: string;
   proofUrl?: string;
+  proofSalt?: string;
 }): Promise<VerifyResult> {
   if (!/^0x[0-9a-fA-F]{64}$/.test(p.txHash)) {
     return { ok: false, reason: "That is not a transaction hash" };
@@ -372,7 +437,7 @@ export async function verifySubmissionReceipt(p: {
     return { ok: false, reason: "That transaction recorded no submission" };
   }
 
-  const expected = proofHashOf(p.proofUrl);
+  const expected = proofHashOf(p.proofUrl, p.proofSalt);
   const advocate = p.advocate.toLowerCase();
 
   const match = logs.some(
