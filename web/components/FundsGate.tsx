@@ -13,6 +13,7 @@ type AutoFaucet =
   | { state: "requesting" }
   | { state: "dripped"; amountAvax: string }
   | { state: "later" }
+  | { state: "busy" }
   | { state: "manual" };
 
 /**
@@ -23,10 +24,16 @@ type AutoFaucet =
  * card. The gate's own 6-second polling notices the drip landing; refresh() just
  * shortens the wait.
  *
- * "later" exists because a daily cap is not the same answer as "no drip is coming".
- * Everyone signing up on one gym's WiFi shares an IP, so the third member of the day
- * is refused for a reason that fixes itself; collapsing that into the exchange
- * instructions sent someone who only had to wait off to buy AVAX instead.
+ * "later" and "busy" exist because a daily cap is not the same answer as "no drip is
+ * coming" — and the faucet's two caps are not the same answer as each other, which is
+ * why lib/faucet.ts reports them as different reasons. "later" is the per-IP cap:
+ * everyone signing up on one gym's WiFi shares an IP, so a member can be refused for a
+ * reason that waiting or moving to mobile data really does fix. "busy" is the global
+ * cap: the day's entire budget is spent, so nothing about this reader's connection is
+ * the problem and no change of network can help. Collapsing either into the exchange
+ * instructions sends someone who only had to wait off to buy AVAX; collapsing "busy"
+ * into "later" tells them to go and find another network for a problem that was never
+ * theirs.
  */
 function useAutoFaucet(funds: FundsGateState): AutoFaucet {
   const [result, setResult] = useState<AutoFaucet>({ state: "requesting" });
@@ -60,8 +67,15 @@ function useAutoFaucet(funds: FundsGateState): AutoFaucet {
         if (data.ok) {
           setResult({ state: "dripped", amountAvax: data.amountAvax ?? "" });
           funds.refresh();
+        } else if (data.reason === "rate-limited") {
+          setResult({ state: "later" });
+        } else if (data.reason === "faucet-busy") {
+          setResult({ state: "busy" });
         } else {
-          setResult({ state: data.reason === "rate-limited" ? "later" : "manual" });
+          // unavailable / already-funded / already-dripped, and anything a future
+          // version of the route invents: no drip is coming, so show the manual card
+          // rather than promising a wait that will not end.
+          setResult({ state: "manual" });
         }
       } catch {
         if (!cancelled) setResult({ state: "manual" });
@@ -122,6 +136,34 @@ export function FundsNotice({ funds }: { funds: FundsGateState }) {
     );
   }
 
+  const addressPhrase = funds.entries.length > 1 ? "either address below" : "this address";
+
+  // The one instruction every branch of the card below ends on, written once because it
+  // has to hold for both audiences. FundsNotice is rendered on /submit, where the reader
+  // is a member, and on /org, where the reader is the person running the campaign — so
+  // it cannot say "ask whoever runs the campaign" flatly, which on /org tells a
+  // front-desk approver to go and ask themselves.
+  const fundByHand = IS_MAINNET ? (
+    <>
+      add AVAX (Avalanche C-Chain) to {addressPhrase} from an exchange or another
+      wallet, or ask whoever set this campaign up to do it if that is not you
+    </>
+  ) : (
+    <>
+      grab free testnet AVAX from the{" "}
+      <a
+        href={FAUCET_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-crimson-300 underline underline-offset-4 hover:text-crimson-400"
+      >
+        Core faucet
+      </a>{" "}
+      (pick <span className="text-mist-300">Avalanche Fuji C-Chain</span>) and send it
+      to {addressPhrase}
+    </>
+  );
+
   return (
     <Card className="space-y-3 border-amber-500/30 bg-amber-500/5">
       <p className="text-sm font-semibold">
@@ -135,32 +177,18 @@ export function FundsNotice({ funds }: { funds: FundsGateState }) {
         {faucet.state === "later" ? (
           <>
             We top accounts up for free, but today&apos;s top-ups from this internet
-            connection are used up — everyone signing in on the same WiFi shares the
-            count. Try again in a few hours, or on mobile data, and it will go
-            through. If you need to send this now, ask whoever runs the campaign to
-            send AVAX to{" "}
-            {funds.entries.length > 1 ? "either address below" : "this address"}.
+            connection are used up — everyone signing in on the same WiFi shares that
+            count. Try again in a few hours, or on mobile data, and it will go through.
+            To send this now, {fundByHand}.
           </>
-        ) : IS_MAINNET ? (
+        ) : faucet.state === "busy" ? (
           <>
-            Send a little AVAX (Avalanche C-Chain) from an exchange or another wallet
-            to {funds.entries.length > 1 ? "either address below" : "this address"}.
+            We top accounts up for free, but the whole day&apos;s free top-ups are gone.
+            That is across everyone, not just this connection, so switching networks
+            will not help — they reset tomorrow. To send this now, {fundByHand}.
           </>
         ) : (
-          <>
-            Grab free testnet AVAX from the{" "}
-            <a
-              href={FAUCET_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-crimson-300 underline underline-offset-4 hover:text-crimson-400"
-            >
-              Core faucet
-            </a>{" "}
-            (pick <span className="text-mist-300">Avalanche Fuji C-Chain</span>) and
-            send it to{" "}
-            {funds.entries.length > 1 ? "either address below" : "this address"}.
-          </>
+          <>You can {fundByHand}.</>
         )}{" "}
         This page re-checks by itself.
       </p>
