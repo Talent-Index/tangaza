@@ -558,7 +558,17 @@ function ApprovalRow({
       // and a skint approver pressing the button is the likeliest person to be in
       // exactly that state. Moving the funds check above this line would leave their
       // confirmed approval unrecorded with no way for them to record it.
-      const already = await findApprovalOnChain(onChain).catch(() => null);
+      // Whether that question actually got an answer. `already` is null both for "no
+      // approval is on-chain" and for "the lookup failed", and the two mean opposite
+      // things to an approver who is short of AVAX: the first says there is nothing to
+      // recover, the second says there may well be and we could not see it. Rate
+      // limiting on the public RPC makes the second routine — this is 18 sequential
+      // eth_getLogs calls — so the shortfall message below must not claim the first.
+      let lookupReached = true;
+      const already = await findApprovalOnChain(onChain).catch(() => {
+        lookupReached = false;
+        return null;
+      });
       if (already) return await finish(already);
 
       /**
@@ -589,9 +599,15 @@ function ApprovalRow({
       if (!funds.loading && funds.totalWei < needWei) {
         return fail(
           `Approving this one needs ${avaxLabel(needWei)} AVAX for fees and you hold ` +
-            `${formatAvax(funds.totalWei)}. No approval for it has landed on Avalanche ` +
-            `either, so there is nothing to pick up yet. Send AVAX to your ${fundTarget} ` +
-            `and press the button again — nothing in the queue is lost.`
+            `${formatAvax(funds.totalWei)}. ` +
+            (lookupReached
+              ? "No approval for it has landed on Avalanche either, so there is nothing " +
+                "to pick up yet. "
+              : "We also could not reach Avalanche to check whether one already landed, " +
+                "so press the button again once you have topped up and it will pick up " +
+                "anything that did. ") +
+            `Send AVAX to your ${fundTarget} and press the button again — nothing in ` +
+            `the queue is lost.`
         );
       }
 
