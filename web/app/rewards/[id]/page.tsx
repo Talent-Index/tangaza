@@ -61,11 +61,20 @@ function Redeem({ creditId, address }: { creditId: string; address: string }) {
       contract,
       method: "redeem",
       params: [BigInt(creditId), rewardType],
-      // Explicit, not estimated — see the submit page's note: near-zero Fuji base
-      // fees make eth_estimateGas return garbage. Redeem runs ~100k. The number itself
-      // lives in lib/gas.ts with every other limit, because on mainnet a gas limit is
-      // what the wallet's balance is reserved against, so the funds gate and the faucet
-      // have to be sized off the same figure this call sends.
+      // Explicit, not estimated — see the submit page's note on why eth_estimateGas
+      // cannot be trusted here, and note that no credit has ever been issued on
+      // mainnet, so there is nothing unredeemed to estimate against in the first place.
+      // The 300,000 this has always sent therefore stands in lib/gas.ts rather than
+      // being "corrected" to a number nobody measured; what the move buys is that every
+      // limit the product sends sits in one file that can be reviewed against the
+      // measurements, instead of each call site carrying a literal of its own.
+      //
+      // Nothing else on the advocate's side is sized off this figure: the faucet and
+      // the generic funds gate both work from requiredWei(SUBMIT_GAS), and this screen
+      // deliberately renders no gate, because at the assumed 25 gwei cap this call
+      // reserves 0.0075 AVAX while the faucet drips at least twice the submission
+      // floor — 0.009 — so a member who has only ever been dripped can still get the
+      // claim accepted.
       gas: REDEEM_GAS,
     });
 
