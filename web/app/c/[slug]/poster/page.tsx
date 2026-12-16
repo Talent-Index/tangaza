@@ -70,9 +70,19 @@ export default function PosterPage({ params }: { params: Promise<{ slug: string 
             Do your thing and share your personal link with friends — everything you do is
             counted to you.
           </PosterStep>
+          {/*
+            The referral line used to read "Friend paying by M-Pesa? They enter your code
+            as the account number — the sale counts to you automatically." There is no
+            code to enter: the Till pilot became Referrals (see app/org/referrals), no
+            business can register a Till from anywhere in the app, and Submit deliberately
+            stopped asking for a typed referral code. A member and their friend standing at
+            the counter hunting for "your code" find a /s/ link and nothing else, on a sheet
+            the business printed itself. What is actually true is the manual path the front
+            desk already runs, so the poster now says that and nothing more.
+          */}
           <PosterStep n={3}>
             {c.kind === "referral"
-              ? "Friend paying by M-Pesa? They enter your code as the account number — the sale counts to you automatically."
+              ? "When your friend buys, send it in with their name — staff here confirm the sale and approve it, and your reward follows."
               : "Watch your progress — when you hit the goal, the reward is yours."}
           </PosterStep>
         </ol>
