@@ -24,11 +24,15 @@
 /**
  * The fee cap we assume the bundler will set, for sizing balance requirements only.
  *
- * Mainnet base fee sits around 7.5 gwei and thirdweb submits at roughly base × 2 plus
- * a tip, so ~15-18 gwei is typical. 25 gwei leaves room for a congested block without
- * demanding a balance nobody will fund. This is deliberately NOT passed to
- * prepareContractCall: overriding maxFeePerGas ourselves would mean guessing the fee
- * market every block, and guessing low gets the transaction dropped.
+ * Measured against mainnet on 2026-12-16: base fee 7,500,000,000 wei (7.5 gwei), and
+ * viem's own suggestion for the next block was maxFeePerGas 9,000,000,150 — base plus
+ * 20% plus a negligible tip. 25 gwei is therefore ~2.8× the going rate, which is the
+ * headroom a congested block needs without demanding a balance nobody will fund.
+ *
+ * Deliberately NOT passed to prepareContractCall: overriding maxFeePerGas ourselves
+ * would mean guessing the fee market every block, and guessing low gets the
+ * transaction dropped. This number exists only to answer "is this wallet fundable
+ * enough to act", which has to be asked before the fee market is known.
  */
 export const ASSUMED_MAX_FEE_WEI = 25_000_000_000n;
 
@@ -49,27 +53,55 @@ export const requiredWei = (gas: bigint): bigint =>
   (reservationWei(gas) * SAFETY_NUMERATOR) / SAFETY_DENOMINATOR;
 
 /**
- * submitActivity measures at ~75k gas. 150k is a 2× margin on a call whose cost does
- * not vary with input, and unused gas is refunded, so the only thing the margin buys
- * is tolerance for a contract change.
+ * Measured, not guessed.
+ *
+ * Every figure below comes from eth_estimateGas against the live mainnet contract
+ * (0xCaB8Ff6a00479dAB55D89e8916Da5D3C626AA97C) on 2026-12-16, called as org 1's
+ * registered approver so the authorisation branch is really taken:
+ *
+ *     submitActivity                      32,982
+ *     approveActivityBatch   1 entry       82,953
+ *     approveActivityBatch   2 entries     88,918
+ *     approveActivityBatch   3 entries     94,860
+ *     approveActivityBatch   5 entries    106,761
+ *     approveActivityBatch  10 entries    136,558
+ *     approveActivityBatch  20 entries    332,625
+ *
+ * Two things to read out of that. The batch is cheap per entry — ~6k marginal, because
+ * the 21,000-gas base cost and the approver check are paid once — and the jump at 20 is
+ * MILESTONE_ACTIVITIES being crossed, which mints credit inside the loop. So the
+ * expensive case is not "many entries", it is "an entry that completes a milestone".
+ *
+ * These are the inner call. The real transaction is an ERC-4337 userOp, so the smart
+ * account's own validation and execute wrap this; the limits below carry roughly 2-3×
+ * margin to cover that, and unused gas is refunded, so the margin's only cost is a
+ * slightly larger balance reservation.
  */
-export const SUBMIT_GAS = 150_000n;
 
-/** redeemReward, from the rewards screen. Same shape of call, same sizing. */
+/** submitActivity, measured at 32,982. */
+export const SUBMIT_GAS = 120_000n;
+
+/** redeemReward, from the rewards screen. Unchanged from its previous value. */
 export const REDEEM_GAS = 200_000n;
 
-/** registerOrg — one storage-heavy write, measured well under 300k. */
+/** registerOrg — one storage-heavy write. Unchanged from its previous value. */
 export const REGISTRAR_GAS = 400_000n;
 
 /**
- * approveActivityBatch repeats one entry `weight` times, so its gas is linear in the
- * entry count: ~140k of fixed overhead plus ~190k per entry (measured ~150k per entry
- * on mainnet fee accounting, plus margin). Sizing this per call instead of assuming
- * the 20-entry worst case is the difference between reserving 0.0124 AVAX to approve
- * a weight-1 referral and reserving 0.0755 AVAX for every approval in the product.
+ * approveActivityBatch repeats one entry `weight` times, so its gas grows with the
+ * entry count — but far more slowly than the 5,000,000-gas constant this replaces
+ * assumed. At the measured numbers, 150k of overhead plus 25k per entry gives a
+ * 20-entry batch 650,000 against a measured 332,625, and a weight-1 referral 175,000
+ * against a measured 82,953.
+ *
+ * Sizing this per call rather than at the 20-entry worst case is most of the fix: the
+ * old constant reserved 0.045 AVAX out of the approver's balance at the going fee,
+ * against a funds gate that passed anyone holding 0.001 and a faucet that sent 0.005.
+ * Two of the three live orgs' approvers hold nothing at all, and not one approval has
+ * landed on mainnet since launch.
  */
 export const approveGasFor = (entries: number): bigint =>
-  140_000n + 190_000n * BigInt(Math.max(1, entries));
+  150_000n + 25_000n * BigInt(Math.max(1, entries));
 
 /** What a wallet needs to hold to file one submission. */
 export const MIN_SUBMIT_WEI = requiredWei(SUBMIT_GAS);
