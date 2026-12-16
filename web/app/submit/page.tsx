@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { prepareContractCall } from "thirdweb";
 import { useActiveAccount } from "thirdweb/react";
 import { ReferralShareGuide } from "@/components/customer/CampaignShareCard";
@@ -17,7 +17,8 @@ import {
   useEngagementTypes,
 } from "@/lib/hooks";
 import { contract } from "@/lib/client";
-import { proofHashOf } from "@/lib/proof";
+import { SUBMIT_GAS } from "@/lib/gas";
+import { newProofSalt, proofHashOf } from "@/lib/proof";
 import { awaitAccountDeployed, awaitSubmissionOnChain, findSubmissionOnChain } from "@/lib/recover-submission";
 import { FundsNotice } from "@/components/FundsGate";
 import { ProofImageField } from "@/components/ProofImageField";
@@ -85,8 +86,12 @@ function SubmitForm() {
   // (nothing sent), "confirming" once the signed op is with the bundler (a write is
   // now genuinely happening). See lib/send-two-phase.ts.
   const { send: sendTx, signing, confirming, phase, isPending: sending } = useTwoPhaseSend();
-  // Skin in the game: submitting needs a funded wallet (MIN_ACTION_AVAX) — the
-  // transaction pays its own tiny gas fee. See lib/funds.ts.
+  // Skin in the game: submitting needs a funded wallet, and the gate's default floor
+  // (MIN_ACTION_AVAX) is now the cost of exactly this transaction — SUBMIT_GAS held at
+  // the fee cap lib/gas.ts assumes for mainnet, plus margin. So no per-action
+  // requirement is passed here: the generic floor and the submit floor are the same
+  // number. Approving does pass its own, because an approval's cost grows with the
+  // engagement's weight. See lib/funds.ts and lib/gas.ts.
   const funds = useFundsGate();
   const [submitting, setSubmitting] = useState(false);
   // True while the userOp is out of our hands but not yet confirmed. The button stays
@@ -99,6 +104,24 @@ function SubmitForm() {
   const [settingUp, setSettingUp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null); // the submission tx hash
+  /**
+   * The random value that makes this submission's proof hash its own — see lib/proof.ts
+   * for why referrals used to share one.
+   *
+   * It is kept here, outside submit() and across presses, because the hash is the
+   * identity every recovery path looks a transaction up by: the AA10 branch re-sends
+   * the same prepared call, the timeout branch hunts the chain for (orgId, advocate,
+   * proofHash) for four minutes, and the error copy there tells the member to press
+   * Send again with the same proof and promises we will find a late transaction rather
+   * than double-file it.
+   * Re-minting the salt on any of those paths would hand the search a hash the first
+   * attempt never signed, so it could only come back empty and we would file the
+   * submission twice. One salt therefore survives every retry and every re-press, and
+   * is only discarded once a submission has actually been filed — after which the next
+   * one mints its own, which is the entire point: two referrals by the same ambassador
+   * no longer carry the same fingerprint on-chain.
+   */
+  const proofSaltRef = useRef<string | null>(null);
   // Pressing Send while disconnected opens the connect dialog and remembers the
   // intent, so the submission continues by itself the moment a wallet is connected.
   const [showConnect, setShowConnect] = useState(false);
@@ -165,9 +188,9 @@ function SubmitForm() {
 
   /**
    * Resumes a Send that was interrupted by the connect dialog. Waits for the funds
-   * gate to answer first: if the freshly connected wallet is under 0.005 AVAX the
-   * honest next step is the funding notice, not a transaction that the gate exists
-   * to prevent.
+   * gate to answer first: if the freshly connected wallet is under the gate's floor
+   * the honest next step is the funding notice, not a transaction that the gate
+   * exists to prevent.
    */
   useEffect(() => {
     if (!pendingSubmit || !account) return;
@@ -220,13 +243,21 @@ function SubmitForm() {
        * off-chain; the chain records its fingerprint.
        */
       const proofUrl = proof.trim() || undefined;
-      const proofHash = proofHashOf(proofUrl);
+      if (!proofSaltRef.current) proofSaltRef.current = newProofSalt();
+      const proofSalt = proofSaltRef.current;
+      const proofHash = proofHashOf(proofUrl, proofSalt);
       const onChain = { orgId, advocate: address, proofHash };
 
       /**
        * A previous attempt may have made it on-chain after the client gave up: the
        * first tx from a smart account also deploys the account, and that op often
        * outlives the SDK's 120s wait. Check before sending a duplicate.
+       *
+       * What makes this a check for *this* submission rather than any submission is
+       * the salt above. The lookup matches on (orgId, advocate, proofHash) alone, so
+       * while every referral hashed to keccak256("") it answered with whichever
+       * referral happened to be in the window — and we skipped a send that had never
+       * happened.
        */
       let txHash = await findSubmissionOnChain(onChain).catch(() => null);
 
@@ -236,13 +267,20 @@ function SubmitForm() {
           method: "submitActivity",
           params: [orgId, selected.chainCategory, proofHash],
           /**
-           * Explicit, not estimated. Fuji's base fee has collapsed to ~10 wei, and
-           * eth_estimateGas with a fee cap that tiny returns balance-derived garbage
-           * (trillions), which the txpool then rejects as "exceeds block gas limit" —
-           * every new account's first submit died on this. Real usage is ~75k; the
-           * margin is free because unused gas is refunded.
+           * Explicit, not estimated: eth_estimateGas against a first-transaction smart
+           * account has returned balance-derived garbage (trillions), which the txpool
+           * then rejects as "exceeds block gas limit", and every new account's first
+           * submit died on this.
+           *
+           * The number itself is SUBMIT_GAS rather than the round 300k it used to be,
+           * because on mainnet a gas limit is no longer free. The EVM reserves
+           * gasLimit × maxFeePerGas out of the wallet before it will accept the
+           * transaction and refunds the rest, so at a ~15-18 gwei cap the old limit
+           * demanded about 0.0075 AVAX of balance for a call that burns ~75k — and the
+           * funds gate, sized against a different number entirely, waved through
+           * wallets that could not cover it. One constant now sets both. See lib/gas.ts.
            */
-          gas: 300_000n,
+          gas: SUBMIT_GAS,
         });
 
       /**
@@ -331,6 +369,11 @@ function SubmitForm() {
           advocateLabel: chosenName,
           engagementTypeId: selected.id,
           proofUrl,
+          // Stored with the row so the server can rebuild this exact hash when it
+          // verifies the receipt now and the approval receipt later. Without it the
+          // row is unverifiable, because the proof URL alone no longer reproduces
+          // what the chain holds.
+          proofSalt,
           note: note.trim() || undefined,
           campaignId: campaign?.id,
           submitTx: txHash,
@@ -340,6 +383,9 @@ function SubmitForm() {
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error ?? "Could not submit");
 
+      // Filed. Nothing is left to recover under this fingerprint, so the next
+      // submission from this form starts with a fresh one.
+      proofSaltRef.current = null;
       setDone(txHash);
       success("Activity submitted — waiting for approval");
       setTimeout(() => router.push("/"), 3200);
@@ -370,6 +416,50 @@ function SubmitForm() {
     );
   }
 
+  /**
+   * A campaign link's form cannot be built until the campaign has loaded, because the
+   * engagement fetch above is deliberately held back until we know which business to
+   * ask about. While it is held back that hook reports no data, no error and not
+   * loading — and the page below used to read that as an empty list and tell the
+   * member the business "hasn't set up what it rewards". It said so for the whole
+   * round trip on every arrival from a share link, and said it permanently when the
+   * campaign fetch failed or the slug was dead, which sends people away from a live
+   * campaign blaming a business that did nothing wrong. So the campaign's own three
+   * states are answered first, and each of them says what actually happened.
+   */
+  if (campaignSlug && !campaign) {
+    if (campaignCtx.loading) {
+      return (
+        <div className="grid place-items-center py-24">
+          <Spinner className="size-6" />
+        </div>
+      );
+    }
+    if (campaignCtx.error) {
+      return (
+        <CouldntLoad
+          title="Couldn't load this campaign"
+          message={campaignCtx.error}
+          onRetry={campaignCtx.refresh}
+        />
+      );
+    }
+    // No error and no campaign means the API answered 404: the slug is wrong, or the
+    // campaign was taken down after the link was shared.
+    return (
+      <EmptyState
+        icon="🔗"
+        title="This campaign link isn't live"
+        body="The link may be old, or the business has ended this campaign. Ask them for their current link."
+        action={
+          <Button href="/" variant="ghost">
+            Go to your activity
+          </Button>
+        }
+      />
+    );
+  }
+
   if (engagements.loading && types.length === 0) {
     return (
       <div className="grid place-items-center py-24">
@@ -379,7 +469,13 @@ function SubmitForm() {
   }
 
   if (engagements.error) {
-    return <ErrorNote>{engagements.error}</ErrorNote>;
+    return (
+      <CouldntLoad
+        title="Couldn't load what this business rewards"
+        message={engagements.error}
+        onRetry={engagements.refresh}
+      />
+    );
   }
 
   if (types.length === 0) {
@@ -647,6 +743,35 @@ function EngagementOption({
         />
       </div>
     </label>
+  );
+}
+
+/**
+ * A load that failed, said as a load that failed, with the one action that can fix it.
+ * The alternative the page used to offer — an empty state describing the business as
+ * having set nothing up — blamed the business for our network and left the member with
+ * nothing to press.
+ */
+function CouldntLoad({
+  title,
+  message,
+  onRetry,
+}: {
+  title: string;
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="mx-auto max-w-md space-y-4 py-24 text-center">
+      <p className="text-sm font-semibold text-mist-100">{title}</p>
+      <p className="text-sm text-mist-500">{message}</p>
+      <p className="text-sm text-mist-500">
+        Check your connection and try again — this is our side, not theirs.
+      </p>
+      <Button type="button" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
   );
 }
 
