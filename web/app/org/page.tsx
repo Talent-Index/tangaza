@@ -134,6 +134,10 @@ function Approvals() {
   const remaining = org.data
     ? Number(org.data.emissionCapKES - org.data.issuedKES)
     : null;
+  // Gates the bulk run only. A bulk run exists to *send* a string of approvals, so a
+  // balance that cannot cover the cheapest of them has nothing to offer it. Individual
+  // rows judge funds for themselves instead, because a single row can need no AVAX at
+  // all — the one whose approval already landed on-chain and only needs recording.
   const canApprove = isApprover && (funds.loading || funds.ok);
   const running = bulk?.running ?? false;
 
@@ -288,7 +292,7 @@ function Approvals() {
                 item={item}
                 campaignTitle={item.campaignId ? campaignTitles.get(item.campaignId) : undefined}
                 cashReward={Boolean(item.campaignId && cashCampaigns.has(item.campaignId))}
-                canApprove={canApprove}
+                isApprover={isApprover}
                 funds={funds}
                 selectable={isApprover && items.length > 1}
                 selected={selected.has(item.id)}
@@ -414,7 +418,7 @@ function ApprovalRow({
   item,
   campaignTitle,
   cashReward,
-  canApprove,
+  isApprover,
   funds,
   selectable,
   selected,
@@ -429,7 +433,8 @@ function ApprovalRow({
   item: PendingActivity;
   campaignTitle?: string;
   cashReward?: boolean;
-  canApprove: boolean;
+  /** The chain says this account may approve for the org. Funds are judged per row. */
+  isApprover: boolean;
   /** Read live, so the row can say what THIS approval needs rather than the page floor. */
   funds: FundsGateState;
   selectable: boolean;
@@ -548,7 +553,11 @@ function ApprovalRow({
       }
 
       // A previous click may have landed after the client gave up — check before
-      // sending the same approval twice.
+      // sending the same approval twice. This runs before the balance check below on
+      // purpose: an approval already on-chain needs no transaction, so it needs no AVAX,
+      // and a skint approver pressing the button is the likeliest person to be in
+      // exactly that state. Moving the funds check above this line would leave their
+      // confirmed approval unrecorded with no way for them to record it.
       const already = await findApprovalOnChain(onChain).catch(() => null);
       if (already) return await finish(already);
 
@@ -571,13 +580,18 @@ function ApprovalRow({
        * mainnet the way it was on Fuji — it is a balance the front desk has to hold. Check
        * it here, against this row's own entry count, so the answer is a figure the
        * approver can act on instead of the node's "insufficient funds for gas * price".
+       *
+       * This is the only place a short balance stops anything: by here the chain has
+       * already been asked whether this approval exists, so what is being refused is a
+       * *new* send and nothing else.
        */
       const needWei = minApproveWei(count);
       if (!funds.loading && funds.totalWei < needWei) {
         return fail(
           `Approving this one needs ${avaxLabel(needWei)} AVAX for fees and you hold ` +
-            `${formatAvax(funds.totalWei)}. Send AVAX to your ${fundTarget}, then press ` +
-            `Approve again — nothing in the queue is lost.`
+            `${formatAvax(funds.totalWei)}. No approval for it has landed on Avalanche ` +
+            `either, so there is nothing to pick up yet. Send AVAX to your ${fundTarget} ` +
+            `and press the button again — nothing in the queue is lost.`
         );
       }
 
@@ -749,12 +763,13 @@ function ApprovalRow({
   const waiting = waitingFor(item.submittedAt);
   const proofIsLink = /^https?:\/\//i.test(item.proofUrl);
   const busy = isPending || waitingChain || settingUp;
-  // A balance that clears the page's floor still may not cover a heavy row: the page
-  // gate is sized for a weight-1 approval (0.0124 AVAX) and this one repeats the entry
-  // once per point of weight, up to 0.0338 at weight 20. Say so on the row and hold the
-  // Approve button, rather than letting the approver find out by tapping.
+  // What THIS row needs, which the page gate cannot answer: the gate is sized for a
+  // weight-1 approval (0.0124 AVAX) and this one repeats the entry once per point of
+  // weight, up to 0.0338 at weight 20. Say so on the row rather than letting the
+  // approver find out by tapping. It does not disable the button — see the comment
+  // beside it — it decides what the button honestly offers to do.
   const rowNeedWei = minApproveWei(entriesFor(item));
-  const shortForThisRow = funds.ok && funds.totalWei < rowNeedWei;
+  const shortForThisRow = !funds.loading && funds.totalWei < rowNeedWei;
 
   return (
     <li>
@@ -848,17 +863,22 @@ function ApprovalRow({
             Reject
           </Button>
           {/*
-            shortForThisRow holds this button, not just the warning underneath it: the
-            balance is known, the requirement is known, and the send would be refused
-            before it ever reached the chain, so a button that looks live here only
-            teaches the front desk about gas by tapping. Nothing is stranded by holding
-            it — the funds gate re-reads balances every six seconds (lib/funds.ts), so a
-            top-up re-enables it without a reload, which is what the warning promises.
+            A short balance must not disable this button, however certain the shortfall
+            is. approve() asks the chain for an existing approval of this exact (org,
+            advocate, proof hash, type) before it prepares anything, and an approval that
+            already landed needs no transaction and therefore no AVAX at all — only the
+            PATCH that records it. That is the recovery path, and it is where every "press
+            Approve again" on this screen sends the approver: the op that timed out, the
+            AA25 re-send, the receipt the queue refused. Disabling the button on balance
+            stranded exactly the case it exists for — a confirmed approval sitting
+            on-chain and a submission left pending for ever, with no way back to it from
+            the UI. The balance check lives inside approve(), *after* that lookup, where
+            it stops a send and nothing else; here it only changes what the button says.
           */}
           <Button
             className="w-full sm:w-auto"
             onClick={() => void approve()}
-            disabled={!canApprove || busy || rejecting || locked || shortForThisRow}
+            disabled={!isApprover || busy || rejecting || locked}
           >
             {settingUp ? (
               <>
@@ -880,6 +900,12 @@ function ApprovalRow({
               <>
                 <Spinner /> Sending…
               </>
+            ) : shortForThisRow ? (
+              // Short, so pressing this cannot send the approval — all it can do is look
+              // for one that already landed and record it. Saying "Approve" here would
+              // promise the thing the balance rules out; this says the thing it will
+              // actually attempt, and the line below says what it costs to do the rest.
+              "Check if it landed"
             ) : (
               "Approve"
             )}
@@ -888,9 +914,11 @@ function ApprovalRow({
 
         {shortForThisRow && !error ? (
           <p className="text-xs text-amber-glow">
-            This one is worth +{item.weight}, so it needs {avaxLabel(rowNeedWei)} AVAX for
-            fees — you hold {formatAvax(funds.totalWei)}. Send AVAX to your {fundTarget}{" "}
-            and this page picks it up by itself.
+            This one is worth +{item.weight}, so sending it needs {avaxLabel(rowNeedWei)}{" "}
+            AVAX for fees — you hold {formatAvax(funds.totalWei)}. Send AVAX to your{" "}
+            {fundTarget} and this page picks it up by itself. If an earlier try already
+            landed on Avalanche, &ldquo;Check if it landed&rdquo; records it now — that
+            needs no fees, because there is no new transaction to send.
           </p>
         ) : null}
 
