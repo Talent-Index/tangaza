@@ -21,11 +21,18 @@ const LOOKBACK_WINDOWS = 18;
  *
  * `proofHash` is the identity: since migration 026 it commits to a random per-submission
  * salt as well as the proof URL (lib/proof.ts), so two referrals by the same ambassador
- * in the same business no longer hash alike. `activityType` is optional and exists for
- * the rows that predate that salt — they still hash the bare proof URL, and referrals
- * carry no URL at all, so an unsalted hash can still name several submissions. Comparing
- * the type as well narrows those collisions to submissions of the same engagement, and
- * when the caller omits it the lookup behaves exactly as it did before.
+ * in the same business no longer hash alike. `activityType` exists for the rows that
+ * predate that salt — they still hash the bare proof URL, and referrals carry no URL at
+ * all, so an unsalted hash can still name several submissions. Comparing the type as well
+ * narrows those collisions to submissions of the same engagement.
+ *
+ * Both live call sites fill it in: app/submit/page.tsx passes the chainCategory it is
+ * about to submit, and app/org/page.tsx passes the queue item's activityType, in each case
+ * the same number the contract call itself carries. It stays optional only so that the
+ * comparison has a defined meaning for a caller that genuinely does not know the type —
+ * such a caller gets the pre-026 behaviour, a match on (orgId, advocate, proofHash)
+ * alone. Keep passing it from any new call site; a parameter nobody fills in is a guard
+ * the next reader will trust and that is not actually running.
  */
 export interface SubmissionLookup {
   orgId: bigint;
@@ -49,7 +56,8 @@ export interface SubmissionLookup {
  * piece of evidence. Before the salt, a second referral hashed to the same value as the
  * first, found the first one's log here, and reported it as its own — so the second
  * referral was never recorded at all. Anything written before migration 026 still hashes
- * unsalted, which is why the optional activityType is compared too.
+ * unsalted, which is why the activity type is compared too whenever the caller supplies
+ * it, as app/submit/page.tsx does.
  */
 export async function findSubmissionOnChain(p: SubmissionLookup): Promise<string | null> {
   const rpc = getRpcClient({ client, chain: CHAIN });
@@ -110,8 +118,9 @@ export async function awaitSubmissionOnChain(
  * exact submission instead.
  *
  * Same identity rules as the submission side: the salted proof hash is what makes
- * "this exact submission" true, and activityType is the extra guard for unsalted rows,
- * where one approval log could otherwise answer for a different engagement entirely.
+ * "this exact submission" true, and the activity type — which app/org/page.tsx passes from
+ * the queue item — is the extra guard for the unsalted rows, where one approval log could
+ * otherwise answer for a different engagement entirely.
  */
 export async function findApprovalOnChain(p: SubmissionLookup): Promise<string | null> {
   const rpc = getRpcClient({ client, chain: CHAIN });
