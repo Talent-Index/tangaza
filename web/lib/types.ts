@@ -243,6 +243,12 @@ export interface PendingActivity {
   /** On-chain activities this approval is worth. */
   weight: number;
   proofUrl: string;
+  /**
+   * The random value mixed into this submission's on-chain proof hash, so the hash
+   * identifies this submission rather than just its (often absent) proof URL. Undefined
+   * on rows written before db/026, which still use the unsalted hash. See lib/proof.ts.
+   */
+  proofSalt?: string;
   note?: string;
   status: PendingStatus;
   submittedAt: string;

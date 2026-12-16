@@ -140,6 +140,8 @@ interface SubmissionRow {
   chain_category: number;
   weight: number;
   proof_url: string | null;
+  /** Absent until db/026 has run; a null salt means the old unsalted proof hash. */
+  proof_salt?: string | null;
   note: string | null;
   status: PendingStatus;
   tx_hash: string | null;
@@ -162,6 +164,7 @@ const toActivity = (r: SubmissionRow): PendingActivity => ({
   activityType: Number(r.chain_category),
   weight: Number(r.weight),
   proofUrl: r.proof_url ?? "",
+  proofSalt: r.proof_salt ?? undefined,
   note: r.note ?? undefined,
   status: r.status,
   txHash: r.tx_hash ?? undefined,
@@ -177,10 +180,51 @@ export interface CreateActivityInput {
   advocateLabel?: string;
   engagementTypeId: string;
   proofUrl?: string;
+  /**
+   * The random per-submission value that went into the on-chain proof hash. Stored so
+   * the server can recompute that hash later, when it verifies the approval receipt.
+   * See lib/proof.ts for why the hash cannot be the proof URL alone.
+   */
+  proofSalt?: string;
   note?: string;
   campaignId?: string;
   /** The advocate's own on-chain submitActivity transaction. Verified before insert. */
   submitTx?: string;
+}
+
+/**
+ * Whether db/026 has run, so the insert knows if it may name proof_salt.
+ *
+ * Same lazy shape as goalColumnsAvailable(): add the column on first miss, and if the
+ * add itself fails, fall back to writing submissions without a salt rather than
+ * refusing to accept them. A submission with no salt is the pre-026 behaviour — the
+ * proof-hash collision is back for that row, but the row exists.
+ */
+let saltReady: Promise<boolean> | null = null;
+let saltCheckedFalseAt = 0;
+
+export function proofSaltAvailable(): Promise<boolean> {
+  if (saltReady && saltCheckedFalseAt && Date.now() - saltCheckedFalseAt > 60_000) {
+    saltReady = null;
+    saltCheckedFalseAt = 0;
+  }
+  saltReady ??= (async () => {
+    try {
+      const have = (await sql`
+        select column_name from information_schema.columns
+        where table_schema = current_schema() and table_name = 'submissions'
+          and column_name = 'proof_salt'`) as Array<{ column_name: string }>;
+      if (have.length === 0) {
+        await sql`alter table submissions add column if not exists proof_salt text`;
+      }
+      return true;
+    } catch (err) {
+      console.warn("[submissions] proof_salt unavailable, writing unsalted:", err);
+      saltCheckedFalseAt = Date.now();
+      return false;
+    }
+  })();
+  return saltReady;
 }
 
 /**
@@ -231,16 +275,27 @@ export async function createActivity(
                 and display_name is null`;
   }
 
-  const rows = await sql`insert into submissions
-      (org_id, advocate, advocate_label, engagement_type_id,
-       type_label, type_icon, chain_category, weight, proof_url, note,
-       campaign_id, submit_tx)
-    values
-      (${input.orgId}, ${advocate}, ${input.advocateLabel ?? null}, ${type.id},
-       ${type.label}, ${type.icon}, ${type.chain_category}, ${type.weight},
-       ${input.proofUrl ?? null}, ${input.note ?? null},
-       ${input.campaignId ?? null}, ${input.submitTx ?? null})
-    returning *`;
+  const rows = (await proofSaltAvailable())
+    ? await sql`insert into submissions
+        (org_id, advocate, advocate_label, engagement_type_id,
+         type_label, type_icon, chain_category, weight, proof_url, proof_salt, note,
+         campaign_id, submit_tx)
+      values
+        (${input.orgId}, ${advocate}, ${input.advocateLabel ?? null}, ${type.id},
+         ${type.label}, ${type.icon}, ${type.chain_category}, ${type.weight},
+         ${input.proofUrl ?? null}, ${input.proofSalt ?? null}, ${input.note ?? null},
+         ${input.campaignId ?? null}, ${input.submitTx ?? null})
+      returning *`
+    : await sql`insert into submissions
+        (org_id, advocate, advocate_label, engagement_type_id,
+         type_label, type_icon, chain_category, weight, proof_url, note,
+         campaign_id, submit_tx)
+      values
+        (${input.orgId}, ${advocate}, ${input.advocateLabel ?? null}, ${type.id},
+         ${type.label}, ${type.icon}, ${type.chain_category}, ${type.weight},
+         ${input.proofUrl ?? null}, ${input.note ?? null},
+         ${input.campaignId ?? null}, ${input.submitTx ?? null})
+      returning *`;
 
   return toActivity((rows as SubmissionRow[])[0]);
 }
