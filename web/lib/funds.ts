@@ -108,6 +108,21 @@ export function useFundsGate(requiredWei: bigint = MIN_ACTION_WEI): FundsGate {
       setLoading(false);
       return;
     }
+    /**
+     * Back to "don't know yet" whenever the set of addresses changes.
+     *
+     * Without this, `loading` is a one-way latch: the pass before sign-in has no
+     * addresses, sets it false, and the only other assignment is the `finally` below,
+     * which also sets it false. So between a wallet resolving and its first balance
+     * arriving, the gate reported loading = false with a `balances` map that has no
+     * entry for the new address — i.e. a confident total of zero.
+     *
+     * Anything that reads `!loading && totalWei < required` to mean "this wallet is
+     * short" therefore fired on every sign-in, for one render pass, against a balance
+     * nobody had read. On the approvals screen that is a front desk told it cannot
+     * afford an approval it can perfectly well afford.
+     */
+    setLoading(true);
     let cancelled = false;
     const rpc = getRpcClient({ client, chain: CHAIN });
 
