@@ -5,12 +5,11 @@ import { createActivity, decideActivity, getActivity, listActivities } from "@/l
 import { isProofSalt } from "@/lib/proof";
 import { ORG_ACTIONS } from "@/lib/org-action";
 import {
-  QUEUE_READ_ACTION,
   requireApprover,
   verifyApprovalReceipt,
   verifySubmissionReceipt,
 } from "@/lib/verify";
-import type { PendingActivity, PendingStatus } from "@/lib/types";
+import type { PendingStatus } from "@/lib/types";
 
 /**
  * The bridge between "customer submits" and "org approves on-chain".
@@ -36,37 +35,6 @@ const VALID_STATUSES: PendingStatus[] = ["pending", "approved", "rejected"];
  */
 const PG_BIGINT_MAX = 9_223_372_036_854_775_807n;
 
-/**
- * The prefix verifySignedText puts on a failure it could not get an answer to, as
- * distinct from an answer of "no" (lib/verify.ts: the catch around `verifyMessage`
- * returns `Could not verify signature: <detail>`, a mismatch returns "Signature does
- * not match that account"). Matched as a literal because that module builds the string
- * inline and exports no constant for it; if it is ever reworded this read goes straight
- * back to answering 401 to an approver whose only problem was a flapping public RPC, so
- * the two have to move together.
- */
-const RPC_UNREACHABLE_PREFIX = "Could not verify signature:";
-
-/**
- * A queue row with the member's identity and the business's private reason removed.
- *
- * Named columns rather than a pick list of the survivors on purpose: a column added to
- * submissions later is far more likely to be another operational field than another piece
- * of personal detail, and a projection that drops unknown fields silently would hide it
- * from the org screens instead of from strangers. See the note in GET for what each of
- * these is and why it is not everybody's.
- */
-function withoutPersonalDetail(a: PendingActivity): PendingActivity {
-  const {
-    advocateLabel: _label,
-    advocateCurrentName: _name,
-    note: _note,
-    rejectionReason: _reason,
-    ...rest
-  } = a;
-  return rest;
-}
-
 export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
   const status = params.get("status") ?? undefined;
@@ -84,10 +52,36 @@ export async function GET(req: NextRequest) {
    * listActivities turns every missing filter into "no restriction" (the where clause is
    * `orgId is null or s.org_id = orgId`, lib/store.ts), so a GET with neither orgId nor
    * advocate answered with every submission every business has ever received, in one
-   * request. Naming a scope is not on its own a privacy control — there are three live
-   * orgs, so a loop over orgId=1,2,3 asks the same question in three requests — but it
-   * is what makes the personal-detail rule below expressible at all: the rule differs
-   * per scope, and a read with no scope has no rule to apply.
+   * request — proof photo URLs, members' real names resolved across every business by
+   * the lateral join, and the free-text note, which for a referral engagement is the
+   * referred friend's name. That bulk listing is what this guard closes.
+   *
+   * ## What it does not close, and why there is no signature here
+   *
+   * Naming a scope is not on its own a privacy control: there are three live orgs, so a
+   * loop over orgId=1,2,3 asks the same question in three requests. The obvious next
+   * step is to answer the personal columns only to the org's registered approver, and
+   * that was built and then taken out again, deliberately.
+   *
+   * It does not fit a GET that polls. requireApprover costs two public-RPC round trips —
+   * an ERC-1271 verifyMessage against the approver's smart account, then getOrg — and
+   * every open org tab re-reads this queue every few seconds, against the same public
+   * Avalanche endpoint this codebase already works around for capping eth_getLogs at 100
+   * blocks (lib/recover-submission.ts). Worse is what the browser then has to do: an
+   * extension wallet asks its owner about every signature, so the credential has to be
+   * cached, which means deciding what to do when it is declined, when it ages out of the
+   * five-minute window mid-session, when two components mount the same hook, and when
+   * the chain cannot be reached to check a signature that is perfectly good. Every one
+   * of those answers either blanks a queue the front desk is working through or shows it
+   * rows with the names stripped out, and the names are what the approver decides from —
+   * for a referral, the note IS the claim being approved.
+   *
+   * The mechanism that does fit is a short-lived session token minted from one signature
+   * and presented as a cookie, so the chain is read once per session rather than once per
+   * poll and the browser never has to re-ask. That is a real piece of design and not a
+   * patch to this handler, so the exposure is written down here instead of half-closed:
+   * an org-scoped read is public, and anyone who guesses a small integer can read that
+   * business's queue. It is read-only, and it is the next thing to fix.
    */
   const orgId = params.get("orgId") ?? undefined;
   const advocate = params.get("advocate") ?? undefined;
@@ -121,98 +115,19 @@ export async function GET(req: NextRequest) {
   });
 
   /**
-   * Who may see the personal detail in these rows.
+   * Returned in full to whoever asked for this scope.
    *
-   * A queue row carries more than "somebody did something": `advocateCurrentName` is the
-   * member's real name, resolved across every business by the lateral join in
-   * listActivities; `note` is what the member typed to tell the approver what happened,
-   * which for the December referral engagements is the referred friend's name, because
-   * that is what the submit form asks for; and `rejectionReason` is a business's private
-   * reason for turning someone down. Published as a bulk list, that is a different
-   * product from the one these people signed up to.
-   *
-   * So an org-scoped read answers with the queue's shape to anyone — ids, who (the
-   * address, which the chain publishes anyway), what type, what weight, what status,
-   * when, and the transactions — and with the personal columns only to the org's
-   * registered approver, who signs for them the same way they sign every off-chain write
-   * (lib/verify.ts requireApprover, with the signature in the query string because this
-   * is a GET; it ages out inside the signature window, so a leaked URL stops working).
-   * The browser half is lib/hooks.ts usePendingActivities, which signs once and reuses
-   * the signature across poll ticks — without it, /org shows the front desk a queue of
-   * anonymous rows with nothing written on them. The documented public read in
-   * public/agents.md keeps working either way rather than turning into a 401 for every
-   * third-party agent that already uses it.
-   *
-   * `proofUrl` and `proofSalt` stay in the open projection deliberately. The org page
+   * `proofUrl` and `proofSalt` have to be here regardless of anything else: the org page
    * recomputes the on-chain proof hash from exactly those two before it sends
    * approveActivityBatch (app/org/page.tsx, lib/proof.ts), so withholding them would not
    * hide a photo — it would make an approver spend real AVAX on a transaction whose log
-   * can never match the stored row, leaving the submission stuck pending for ever. The
-   * URL points at a public Cloudinary asset of a post the member chose to publish; the
-   * name, the note and the rejection reason are the parts that are nobody else's.
+   * can never match the stored row, leaving the submission stuck pending for ever.
    *
-   * An advocate-scoped read is not narrowed this way: it is what a member's own home
-   * screen reads, it is the only place they ever see why they were turned down, and the
-   * signature that would scope it properly has no advocate read action to sign (ORG and
-   * ADVOCATE actions are both write-only lists today). So anyone who takes an address off
-   * the public leaderboard can still read that one member's history. That is a real hole
-   * and it is named here rather than papered over.
+   * The rest is the exposure named at the top of this function. An advocate-scoped read
+   * has the same shape of hole from the other direction: anyone who takes an address off
+   * the public leaderboard can read that one member's history, including the business's
+   * private reason for turning them down. Both want the session token described above.
    */
-  if (!orgId) {
-    return NextResponse.json({ activities });
-  }
-
-  const signature = params.get("signature");
-  if (!signature) {
-    return NextResponse.json({ activities: activities.map(withoutPersonalDetail) });
-  }
-
-  const ok = await requireApprover({
-    orgId,
-    address: params.get("address") ?? "",
-    action: QUEUE_READ_ACTION,
-    ts: Number(params.get("ts")),
-    signature,
-  });
-  /**
-   * A signature was offered and did not get us to "yes" — which is two different answers.
-   *
-   * requireApprover has to reach the public Avalanche RPC to decide: an ERC-1271
-   * verifyMessage against the advocate's smart account, then getOrg for the registered
-   * approver. This read is polled every few seconds by every open org tab, so across an
-   * afternoon it will meet a rate-limited or flapping node, and that is not the caller
-   * doing anything wrong.
-   *
-   * Neither of the other two answers fits it. Falling back to the stripped rows would
-   * tell the front desk that every member had lost their name at once, and 401 would
-   * tell the business's own approver that they are not the approver — and would have the
-   * browser throw away a perfectly good signature and go back to the wallet for another.
-   * So an unreachable chain is 503: no rows at all, and the client keeps both its
-   * signature and the rows it last loaded until a later tick succeeds (lib/hooks.ts).
-   *
-   * The getOrg half cannot be told apart this way yet — onChainApprover swallows a
-   * transport failure and returns null, which arrives here as "No such business" and is
-   * answered 401. That costs one needless re-signature, not a stripped queue.
-   *
-   * The 503 says what happened in its own words instead of forwarding the verifier's:
-   * that detail is a viem transport string, which carries the endpoint it called, and
-   * AVALANCHE_RPC_URL may be a keyed provider URL kept server-side on purpose
-   * (lib/rpc.ts). Nothing a caller can act on is lost — the answer is to try again.
-   */
-  if (!ok.ok) {
-    if (ok.reason.startsWith(RPC_UNREACHABLE_PREFIX)) {
-      return NextResponse.json(
-        {
-          error:
-            "Could not reach Avalanche to check who you are — nothing is wrong with " +
-            "your signature, so try again in a moment.",
-        },
-        { status: 503 }
-      );
-    }
-    return NextResponse.json({ error: ok.reason }, { status: 401 });
-  }
-
   return NextResponse.json({ activities });
 }
 

@@ -13,7 +13,7 @@ import {
   type OrgLedger,
 } from "./events";
 import { useChainTick } from "./live";
-import { orgActionMessage, type OrgAuth, type SigningAccount } from "./org-action";
+import { type SigningAccount } from "./org-action";
 import { OUTREACH_ACTIONS, signOutreachAction, type OutreachAuth } from "./outreach-action";
 import {
   getAdvocate,
@@ -738,114 +738,41 @@ export function useOnChainHistory(address?: string, orgId: bigint = ORG_ID) {
 }
 
 /**
- * The action name the server rebuilds for a queue read (QUEUE_READ_ACTION,
- * lib/verify.ts). Spelled out again rather than imported because lib/verify.ts is
- * "server-only" and lib/org-action.ts lists writes, not reads. Byte-identical or the
- * two sides sign and verify different texts, and a perfectly good signature comes back
- * as "Signature does not match that account".
- */
-const QUEUE_READ_ACTION = "queue.read";
-
-async function signQueueRead(signer: SigningAccount, orgId: string): Promise<OrgAuth> {
-  const ts = Date.now();
-  const address = signer.address;
-  const signature = await signer.signMessage({
-    message: orgActionMessage({ orgId, address, action: QUEUE_READ_ACTION, ts }),
-  });
-  return { address, ts, signature };
-}
-
-/**
  * The off-chain queue. Separate from chain state on purpose.
  *
- * An org-scoped read is answered with its members' names, their notes and any rejection
- * reason only to that business's registered approver, who proves it with the same signed
- * action message they use for every other approver write (app/api/activities/route.ts).
- * Without a signature the route still answers — the queue's shape with the personal
- * columns removed — so the front desk would be shown a list of anonymous rows with no
- * name and no description of what happened, which is the one screen this product exists
- * to serve. Hence the signature, from the connected account, cached so that a read
- * polled every five seconds asks the wallet roughly once (createCredentialCache).
- *
- * An advocate-scoped read sends none of this: it is the member's own home screen, the
- * route strips nothing from it, and there is no advocate read action to sign.
+ * Unsigned, and polled. An org-scoped read briefly answered its members' names and notes
+ * only to the business's registered approver, proved with the same signed action message
+ * the page uses for its writes — and it was taken back out. A read this screen repeats
+ * every few seconds cannot carry a wallet signature: an extension wallet asks its owner
+ * about every one, so the credential has to be cached, and then every way the cache can
+ * fail (declined, aged out mid-session, two components mounting this hook at once, the
+ * chain unreachable while the signature is perfectly good) ends either in a blank queue
+ * or in rows with the names stripped out. The names are what the approver decides from.
+ * See the note in app/api/activities/route.ts GET for the session-token shape that does
+ * fit, and for the exposure left open until it exists.
  */
 export function usePendingActivities(filter: {
   orgId?: string;
   advocate?: string;
   status?: PendingStatus;
 }) {
-  const account = useActiveAccount();
-  const credential = useCredentialCache<OrgAuth>(
-    "You dismissed the signature that proves you check proof for this business, so its " +
-      "queue is showing without members' names and notes. Reload the page to be asked again."
-  );
-  const lastGood = useRef<{ qs: string; activities: PendingActivity[] } | null>(null);
-
   const params = new URLSearchParams();
   if (filter.orgId) params.set("orgId", filter.orgId);
   if (filter.advocate) params.set("advocate", filter.advocate);
   if (filter.status) params.set("status", filter.status);
   const qs = params.toString();
 
-  const orgId = filter.orgId;
-  const signer = orgId && account ? account : undefined;
-  // The signed message names the org as well as the signer, so a credential minted for
-  // one org would not verify against another's read.
-  const key = `${account?.address ?? ""}|${orgId ?? ""}`;
-
   return useAsync<PendingActivity[]>(
     async () => {
-      const query = new URLSearchParams(qs);
-      if (signer) {
-        try {
-          const auth = await credential.obtain(key, () => signQueueRead(signer, orgId!));
-          query.set("address", auth.address);
-          query.set("ts", String(auth.ts));
-          query.set("signature", auth.signature);
-        } catch {
-          // Dismissed, or a wallet that cannot sign at all. The cache has remembered it,
-          // so this is asked once and not once per tick, and the unsigned read below
-          // still returns the rows — minus the names and notes, which is exactly what a
-          // caller who will not say who they are is entitled to. A blunt queue someone
-          // can still approve from beats an error page where the queue used to be.
-        }
-      }
-
-      const res = await fetch(`/api/activities?${query}`, { cache: "no-store" });
-
-      /**
-       * 503 on a read that presented a signature is the route saying it could not reach
-       * Avalanche to check it — not that it is wrong. So the credential is kept: minting
-       * a replacement is what would turn a flapping public RPC into a wallet dialog
-       * every five seconds.
-       * The rows from the last good tick stand, because a blip on one tick should not
-       * blank a queue somebody is working through, and because the stripped rows the
-       * route deliberately withholds here would have read as every member losing their
-       * name at once. Only a first load, with nothing to stand on, reports it — there
-       * the alternative is a spinner that never resolves.
-       */
-      if (res.status === 503 && query.has("signature")) {
-        const held = lastGood.current;
-        if (held && held.qs === qs) return held.activities;
-        const reason = ((await res.json().catch(() => null)) as { error?: string } | null)?.error;
-        throw new Error(reason ?? "Could not check who you are just now — retrying");
-      }
-
+      const res = await fetch(`/api/activities?${qs}`, { cache: "no-store" });
       if (!res.ok) {
-        // A credential the server refuses is not sent again; the next tick signs a fresh
-        // one. Usually it had simply aged past the five-minute window while the tab was
-        // in the background and the poll was paused.
-        if (res.status === 401) credential.forget();
         const reason = ((await res.json().catch(() => null)) as { error?: string } | null)?.error;
         throw new Error(reason ?? `Queue unavailable (${res.status})`);
       }
-
       const json = (await res.json()) as { activities: PendingActivity[] };
-      lastGood.current = { qs, activities: json.activities };
       return json.activities;
     },
-    [qs, key],
+    [qs],
     true,
     POLL_QUEUE
   );

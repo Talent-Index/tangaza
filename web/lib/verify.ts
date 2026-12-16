@@ -215,20 +215,6 @@ async function onChainApprover(orgId: string): Promise<string | null> {
 }
 
 /**
- * Proving approver-ship in order to *read* an org's own queue, rather than to write.
- *
- * ORG_ACTIONS (lib/org-action.ts) lists writes only, because until GET /api/activities
- * had to tell a business apart from a stranger no read had anything to prove. The
- * browser signs from that isomorphic list and the server rebuilds the same text, so the
- * two halves of this one action live in two files: the string below is the server's,
- * and `ORG_ACTIONS.queueRead` carrying the identical string is the browser's. Keeping
- * them equal is the whole contract — a mismatch shows up as "signature does not match
- * that account" on a signature that is perfectly good.
- */
-export const QUEUE_READ_ACTION = "queue.read";
-export type QueueReadAction = typeof QUEUE_READ_ACTION;
-
-/**
  * Authorises an off-chain business mutation: the caller must sign the canonical
  * action message AND be the org's registered approver.
  *
@@ -237,14 +223,15 @@ export type QueueReadAction = typeof QUEUE_READ_ACTION;
  * the browser signed (see lib/org-action.ts), verify it ERC-1271/6492-aware, then
  * confirm the signer is the org's on-chain approver.
  *
- * Also used by the one read that needs the same proof, hence QueueReadAction in the
- * action type: an org's submission queue carries personal detail about its members,
- * and "is this caller the approver" is exactly the question that read asks too.
+ * Writes only. A read briefly used this too — GET /api/activities, to tell a business
+ * apart from a stranger before answering with its members' names — and that was taken
+ * out: this costs two public-RPC round trips, and the read it was guarding polls every
+ * few seconds. See the note in that route's GET.
  */
 export async function requireApprover(p: {
   orgId: string;
   address: string;
-  action: OrgAction | QueueReadAction;
+  action: OrgAction;
   ts: number;
   signature: string;
 }): Promise<VerifyResult> {
