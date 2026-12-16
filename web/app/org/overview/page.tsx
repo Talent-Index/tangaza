@@ -4,21 +4,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useActiveAccount } from "thirdweb/react";
 import { OrgShell, useIsApprover, useOrgAccessContext } from "@/components/org/Shell";
-import { BudgetMeter } from "@/components/org/Meter";
 import { GoalProgress } from "@/components/goal/GoalProgress";
 import { useToast } from "@/components/toast";
-import {
-  Button,
-  Card,
-  ConfigWarning,
-  EmptyState,
-  ErrorNote,
-  FlatStat,
-  Pill,
-  SectionTitle,
-  Spinner,
-  StatRow,
-} from "@/components/ui";
+import { Button, ConfigWarning, ErrorNote, Pill, Spinner } from "@/components/ui";
 import { isConfigured } from "@/lib/client";
 import { advocateName, kes, kesLabel, shortAddress, timeAgo } from "@/lib/format";
 import { isCampaignLive } from "@/lib/campaigns";
@@ -30,7 +18,7 @@ import {
   useRewardLedger,
   type Campaign,
 } from "@/lib/hooks";
-import { currencySymbol, goalMeta } from "@/lib/types";
+import { currencySymbol, describeRewardRule, goalMeta } from "@/lib/types";
 import { FundingOverviewLink } from "@/components/payments/FundingScreen";
 import { ORG_ACTIONS, signOrgAction } from "@/lib/org-action";
 
@@ -220,34 +208,80 @@ function Overview() {
   // what was handed over and what is still owed.
   const rewardRows = rewards.data?.ledger.filter((l) => l.campaign.rewardKind) ?? [];
   const pricedRows = rewardRows.filter((l) => rewardValue(l.campaign, 1));
+  const inKindRows = rewardRows.filter((l) => !rewardValue(l.campaign, 1));
   const givenValue = sumByCurrency(rewardRows.map((l) => rewardValue(l.campaign, l.given)));
   const owedValue = sumByCurrency(rewardRows.map((l) => rewardValue(l.campaign, l.owed)));
   const earnedValue = sumByCurrency(rewardRows.map((l) => rewardValue(l.campaign, l.earned)));
   const givenCount = rewardRows.reduce((n, l) => n + l.given, 0);
   const owedCount = rewardRows.reduce((n, l) => n + l.owed, 0);
 
+  // A T-shirt or a free week has no cash figure, so it contributes nothing to the sums
+  // above. Count those separately: a business running one cash campaign and one shirt
+  // campaign used to see only the cash, and the shirts it had actually handed over — a
+  // real cost, and a real promise when owed — disappeared from the page entirely.
+  const givenInKind = inKindRows.reduce((n, l) => n + l.given, 0);
+  const owedInKind = inKindRows.reduce((n, l) => n + l.owed, 0);
+
   // Only approvals under a campaign whose reward has a cash amount belong in the divisor;
   // folding in approvals from a campaign that pays a T-shirt would make cash campaigns look
-  // cheaper than they are.
+  // cheaper than they are. The divisor is per currency as well: with a KES campaign and a
+  // USD campaign running together, dividing the KES total by every priced approval in both
+  // understated each figure by the share of approvals belonging to the other currency.
+  const approvedByCurrency = new Map<string, number>();
+  for (const l of pricedRows) {
+    const currency = l.campaign.rewardCurrency ?? "KES";
+    approvedByCurrency.set(
+      currency,
+      (approvedByCurrency.get(currency) ?? 0) + l.campaign.approvedCount
+    );
+  }
   const pricedApproved = pricedRows.reduce((n, l) => n + l.campaign.approvedCount, 0);
-  const costPerActivity: Array<[string, number]> =
-    pricedApproved > 0
-      ? earnedValue.map(([currency, amount]): [string, number] => [
-          currency,
-          Math.round(amount / pricedApproved),
-        ])
-      : [];
+  const costPerActivity = earnedValue.flatMap(([currency, amount]): Array<[string, number]> => {
+    const approved = approvedByCurrency.get(currency) ?? 0;
+    return approved > 0 ? [[currency, Math.round(amount / approved)]] : [];
+  });
 
   // A campaign with no reward set and a campaign whose reward costs nothing both print
   // KES 0, and they mean opposite things — so count the campaigns that have approvals but
-  // no priced reward and say which case this is instead of showing a zero.
-  const earning = (campaigns.data ?? []).filter((c) => c.approvedCount > 0);
-  const unconfigured = earning.filter((c) => !c.rewardKind).length;
-  const inKind = earning.filter((c) => c.rewardKind && !rewardValue(c, 1)).length;
+  // no priced reward and say which case this is instead of showing a zero. These come off
+  // the reward ledger rather than the campaigns read: the ledger already carries every
+  // campaign, and deriving them from a second fetch meant a failed /api/campaigns read
+  // quietly turned "two campaigns pay a T-shirt" into "no reward set yet".
+  const earningRows = (rewards.data?.ledger ?? []).filter((l) => l.campaign.approvedCount > 0);
+  const unconfigured = earningRows.filter((l) => !l.campaign.rewardKind).length;
+  const inKind = earningRows.filter((l) => l.campaign.rewardKind && !rewardValue(l.campaign, 1)).length;
+
+  // A priced reward nobody has reached yet is not an unpriced reward, and the two used to
+  // print the same sentence. rewardValue returns null at a count of zero, so a campaign
+  // paying KES 2,000 at five approvals shows no earned value for its first four — the
+  // normal state of a pilot's first fortnight — and the owner who had configured the
+  // reward was told they had not. Name the rule that has not been met instead.
+  const awaitingRule =
+    pricedRows.length === 1
+      ? describeRewardRule(pricedRows[0].campaign.rewardThreshold, pricedRows[0].campaign.rewardRepeats)
+      : null;
 
   // A failed rewards read must not read as "you have given nothing": say it is unavailable.
   const rewardsBroken = Boolean(rewards.error) && !rewards.data;
   const rewardsLoading = rewards.loading && !rewards.data;
+  // A refetch that fails over numbers already on screen is the other half of the same
+  // problem: the three money tiles would keep rendering a figure that is now minutes old
+  // with nothing saying so, while the panels below each carry a stale note.
+  const rewardsStale = rewards.data ? rewards.error : null;
+
+  const costHint = rewardsLoading
+    ? "Reward figures are still loading."
+    : rewardsBroken
+      ? "The reward figures could not be read just now."
+      : costPerActivity.length
+        ? approvedByCurrency.size === 1
+          ? `Across ${kes(pricedApproved)} approved action${pricedApproved === 1 ? "" : "s"} on campaigns with a reward amount.`
+          : "Each figure is that currency's reward total over the approved actions on its own campaigns."
+        : pricedApproved > 0
+          ? awaitingRule
+            ? `Your reward pays ${awaitingRule}, so a cost appears once someone gets there.`
+            : "Your rewards have amounts set; a cost appears once someone reaches a campaign's threshold."
+          : "Put an amount on a campaign's reward to see this.";
 
   // Each ambassador's reward in money, from the campaigns they earned under. The old column
   // multiplied on-chain credits by KES 500, so it printed KES 0 next to someone the gym had
@@ -328,7 +362,11 @@ function Overview() {
                   ? ledger.error
                     ? "Ambassador count unavailable right now."
                     : "Counting ambassadors…"
-                  : `${advocates} ambassador${advocates === 1 ? "" : "s"} taking part`
+                  : // A truncated replay only saw the most recent stretch of blocks, so an
+                    // ambassador whose only approvals are older than that is missing from the
+                    // count. "At least" keeps the figure true instead of quietly shrinking the
+                    // business's team.
+                    `${ledger.data.partial ? "At least " : ""}${advocates} ambassador${advocates === 1 ? "" : "s"} taking part`
             }
           />
           <OverviewStat
@@ -339,7 +377,9 @@ function Overview() {
                 : rewardsLoading
                   ? "…"
                   : givenValue.length
-                    ? moneyList(givenValue)
+                    ? givenInKind > 0
+                      ? `${moneyList(givenValue)} + ${givenInKind} in kind`
+                      : moneyList(givenValue)
                     : givenCount > 0
                       ? `${givenCount} reward${givenCount === 1 ? "" : "s"} handed over`
                       : unconfigured > 0 && rewardRows.length === 0
@@ -360,7 +400,9 @@ function Overview() {
                 : rewardsLoading
                   ? "…"
                   : owedValue.length
-                    ? moneyList(owedValue)
+                    ? owedInKind > 0
+                      ? `${moneyList(owedValue)} + ${owedInKind} in kind`
+                      : moneyList(owedValue)
                     : owedCount > 0
                       ? `${owedCount} reward${owedCount === 1 ? "" : "s"} owed`
                       : "No liability yet"
@@ -378,17 +420,22 @@ function Overview() {
                     ? moneyList(costPerActivity)
                     : !started
                       ? "Available after approval"
-                      : inKind > 0
-                        ? "Reward has no cash amount"
-                        : "No reward set yet"
+                      : pricedApproved > 0
+                        ? "Nothing earned yet"
+                        : inKind > 0
+                          ? "Reward has no cash amount"
+                          : "No reward set yet"
             }
-            hint={
-              costPerActivity.length
-                ? `Across ${kes(pricedApproved)} approved action${pricedApproved === 1 ? "" : "s"} on campaigns with a reward amount.`
-                : "Put an amount on a campaign's reward to see this."
-            }
+            hint={costHint}
           />
         </div>
+        {rewardsStale ? (
+          <StaleNote>
+            The reward figures above are the last ones that came back. The newest read failed
+            ({rewardsStale}) — it retries every few seconds, so a reward you have just marked as
+            handed over may not be counted in them yet.
+          </StaleNote>
+        ) : null}
       </section>
 
       {/* Budget + what happens next */}
@@ -404,7 +451,7 @@ function Overview() {
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-mist-400 sm:text-base">
             {started
-              ? "This is what you have given and what you still owe. You choose the reward."
+              ? "The bar below tracks the milestone credits the contract has minted against your cap — not the reward you chose. What you have given and what you still owe are the tiles above, in full on the liability page."
               : "Until a campaign begins, there is nothing to give yet."}
           </p>
           {/*
@@ -502,6 +549,21 @@ function Overview() {
               ))}
             </ul>
           )}
+          {/*
+           * The replay walks back from the newest block and stops at a lookback cap, because
+           * the public Avalanche RPC only answers 100 blocks of eth_getLogs at a time and
+           * scanning to the deploy block would take thousands of sequential calls. When it
+           * stopped early these counts start part way through the campaign, which ranks an
+           * ambassador who did all their work in month one below a newcomer — say so rather
+           * than presenting a half-read history as the whole of it.
+           */}
+          {ledger.data?.partial ? (
+            <StaleNote>
+              Only the most recent stretch of chain history could be read, so these totals count
+              from part way through your campaigns and earlier approvals are missing. The
+              approvals page has every submission.
+            </StaleNote>
+          ) : null}
           {ledger.error && ledger.data ? (
             <StaleNote>
               This list is the last one that loaded; the newest read failed. It retries on its
