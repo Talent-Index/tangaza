@@ -3,6 +3,8 @@ import { isAddress } from "viem";
 import { resumeAmbassadorPayouts } from "@/lib/payments/hooks";
 import { normalizeKenyanPhone } from "@/lib/payments/phone";
 import { getAdvocateProfile, setAdvocateDisplayName, setAdvocateMpesaPhone } from "@/lib/store";
+import { ADVOCATE_ACTIONS, advocateActionMessage } from "@/lib/advocate-action";
+import { verifySignedText } from "@/lib/verify";
 
 /**
  * What an advocate has told us about themselves — their name and, if they linked one,
@@ -36,11 +38,12 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
   }
 
-  const { orgId, address, displayName, mpesaPhone } = body as {
+  const { orgId, address, displayName, mpesaPhone, auth } = body as {
     orgId?: string;
     address?: string;
     displayName?: string | null;
     mpesaPhone?: string | null;
+    auth?: { address?: string; ts?: number; signature?: string };
   };
 
   if (!orgId) {
@@ -48,6 +51,46 @@ export async function PUT(req: NextRequest) {
   }
   if (!address || !isAddress(address)) {
     return NextResponse.json({ error: "address must be an address" }, { status: 400 });
+  }
+
+  /**
+   * Prove the caller is the member whose profile this is.
+   *
+   * The address in the body used to be the entire identity check, so anyone who read a
+   * wallet address off a leaderboard could rewrite that member's display name and — the
+   * part that moves money — the M-Pesa number their cash rewards are paid to. Nothing
+   * on-chain gates a profile write, so the wallet signature is the whole of its
+   * authorisation; advocates hold ERC-4337 smart accounts and have no password to fall
+   * back on.
+   *
+   * The signed action names which half of the profile is changing, so a signature
+   * collected for a harmless name change cannot be replayed to redirect a payout. A body
+   * that touches the phone number is held to the stricter of the two.
+   */
+  const action =
+    mpesaPhone !== undefined ? ADVOCATE_ACTIONS.mpesaSave : ADVOCATE_ACTIONS.profileSave;
+
+  if (!auth?.address || auth.address.toLowerCase() !== address.toLowerCase()) {
+    return NextResponse.json(
+      { error: "Sign this change with the wallet whose profile it is" },
+      { status: 401 }
+    );
+  }
+
+  const verdict = await verifySignedText({
+    address: auth.address,
+    message: advocateActionMessage({
+      orgId: String(orgId),
+      address: auth.address,
+      action,
+      ts: Number(auth.ts),
+    }),
+    signature: auth.signature ?? "",
+    ts: Number(auth.ts),
+  });
+
+  if (!verdict.ok) {
+    return NextResponse.json({ error: verdict.reason }, { status: 401 });
   }
 
   // Empty clears it, which falls the display back to the handle or the pseudonym.
