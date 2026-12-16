@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Ubu-Tangaza API",
-    "version": "1.0.0",
-    "description": "Proof-of-advocacy rewards on Avalanche C-Chain mainnet. Reads are public; writes are authorized by on-chain receipts, not API keys — see /agents.md. Contract: 0xCaB8Ff6a00479dAB55D89e8916Da5D3C626AA97C (verified)."
+    "version": "1.1.0",
+    "description": "Proof-of-advocacy rewards on Avalanche C-Chain mainnet. Most reads are public; a write is authorized either by an on-chain receipt or by a wallet signature over a canonical message — never by an API key. Signatures expire 5 minutes after the `ts` they carry. See /agents.md. Contract: 0xCaB8Ff6a00479dAB55D89e8916Da5D3C626AA97C (verified)."
   },
   "servers": [{ "url": "https://www.ubutangaza.biz" }],
   "paths": {
@@ -57,19 +57,91 @@
     },
     "/api/activities": {
       "get": {
-        "summary": "Submissions queue",
+        "summary": "One scope's submissions queue — pass orgId or advocate",
+        "description": "A read has to say whose queue it is asking for: orgId gives a business's approval queue, advocate gives one wallet's own history. A call with neither is rejected with 400 rather than answered with every submission on the platform — the rows carry proof URLs, members' display names and free-text notes, none of which are public.",
         "parameters": [
-          { "name": "orgId", "in": "query", "schema": { "type": "string" } },
-          { "name": "advocate", "in": "query", "schema": { "type": "string" } },
+          { "name": "orgId", "in": "query", "schema": { "type": "string" }, "description": "required unless advocate is given" },
+          { "name": "advocate", "in": "query", "schema": { "type": "string" }, "description": "required unless orgId is given" },
           { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["pending", "approved", "rejected"] } }
         ],
-        "responses": { "200": { "description": "activities" } }
+        "responses": {
+          "200": { "description": "activities" },
+          "400": { "description": "neither orgId nor advocate was given, or advocate is not an address, or status is not one of the three" }
+        }
       },
       "post": {
         "summary": "File a submission already recorded on-chain by the advocate's wallet",
-        "description": "The server fetches submitTx's receipt and requires an ActivitySubmitted log matching orgId, advocate (the tx sender) and keccak256(proofUrl). 401 otherwise.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["orgId", "advocate", "engagementTypeId", "submitTx"], "properties": { "orgId": { "type": "string" }, "advocate": { "type": "string" }, "engagementTypeId": { "type": "string", "format": "uuid" }, "proofUrl": { "type": "string" }, "note": { "type": "string", "maxLength": 280 }, "advocateLabel": { "type": "string", "maxLength": 60 }, "campaignId": { "type": "string", "format": "uuid" }, "submitTx": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } } } } } },
-        "responses": { "201": { "description": "created, pending approval" }, "401": { "description": "receipt missing or does not prove this submission" } }
+        "description": "The server fetches submitTx's receipt and requires an ActivitySubmitted log matching orgId, advocate (the tx sender) and the proof hash. That hash is keccak256(\"<proofSalt>|<proofUrl>\") when proofSalt is sent and keccak256(proofUrl) when it is not, so a client written before proofSalt existed still verifies against exactly the hash its transactions recorded. Whichever form you use on-chain, send the same one here: the server computes one expected hash, not both. 401 otherwise.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["orgId", "advocate", "engagementTypeId", "note", "submitTx"], "properties": { "orgId": { "type": "string" }, "advocate": { "type": "string" }, "engagementTypeId": { "type": "string", "format": "uuid" }, "proofUrl": { "type": "string" }, "proofSalt": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "16 random bytes as 32 lowercase hex characters, minted per submission before the wallet signs and hashed into proofHash. Optional, but send it unless you are reproducing the older unsalted hash: without it every proofless submission by one wallet in one business hashes to keccak256(\"\"), and the chain-recovery lookups cannot tell a member's tenth referral from their first." }, "note": { "type": "string", "maxLength": 280, "description": "what you actually did — the business approves from this, so it is required" }, "advocateLabel": { "type": "string", "maxLength": 60 }, "campaignId": { "type": "string", "format": "uuid" }, "submitTx": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } } } } } },
+        "responses": {
+          "201": { "description": "created, pending approval" },
+          "400": { "description": "note missing, proofUrl not a valid URL, proofSalt not 32 lowercase hex characters, or unknown/inactive engagementTypeId for this org" },
+          "401": { "description": "receipt missing or does not prove this submission" }
+        }
+      },
+      "patch": {
+        "summary": "Record a decision on a submission, after the chain write",
+        "description": "Approving is authorized by its receipt: the contract reverts for anyone but the org's registered approver, so an ActivityApproved log is itself the proof, and the server recomputes the proof hash from the stored row — salt included — rather than from anything the caller sends. Rejecting writes nothing on-chain and cannot be undone (only pending rows are updated, and nothing sets one back), so it requires auth: the org's approver signing the canonical \"activity.reject\" message from lib/org-action.ts for the org the row actually belongs to, not one the caller names.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["id", "status"], "properties": { "id": { "type": "string", "format": "uuid" }, "status": { "type": "string", "enum": ["approved", "rejected"] }, "txHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "required when status is approved" }, "rejectionReason": { "type": "string" }, "decidedBy": { "type": "string" }, "auth": { "$ref": "#/components/schemas/WalletAuth" } } } } } },
+        "responses": {
+          "200": { "description": "decided" },
+          "400": { "description": "no txHash on an approval, or the receipt does not prove this approval" },
+          "401": { "description": "a rejection not signed by this org's registered approver" },
+          "404": { "description": "no such submission, or it was already decided" }
+        }
+      }
+    },
+    "/api/me": {
+      "get": {
+        "summary": "What a member has told us about themselves in one business",
+        "description": "Public: display name and X handle are what the leaderboard and directory already show.",
+        "parameters": [
+          { "name": "orgId", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "address", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "profile (null if they have saved none)" }, "400": { "description": "orgId or a valid address missing" } }
+      },
+      "put": {
+        "summary": "Change your own display name or M-Pesa number",
+        "description": "Nothing on-chain gates a profile write, so the wallet signature is the whole of its authorisation: auth must be signed by the wallet in `address` over the canonical profile-change message from lib/advocate-action.ts. The signed action names which half of the profile is changing — \"profile.mpesa\" when the body carries mpesaPhone, \"profile.save\" otherwise — so a signature collected for a harmless name change cannot be replayed to redirect a payout. An empty string clears a field.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["orgId", "address", "auth"], "properties": { "orgId": { "type": "string" }, "address": { "type": "string" }, "displayName": { "type": "string", "maxLength": 60, "nullable": true }, "mpesaPhone": { "type": "string", "nullable": true, "description": "a Kenyan number in any common form; stored normalised" }, "auth": { "$ref": "#/components/schemas/WalletAuth" } } } } } },
+        "responses": {
+          "200": { "description": "the saved profile" },
+          "400": { "description": "orgId or address missing, or mpesaPhone is not a Kenyan number" },
+          "401": { "description": "auth.address is not the profile's own address, or the signature is missing, wrong or older than 5 minutes" }
+        }
+      }
+    },
+    "/api/applications": {
+      "get": {
+        "summary": "A wallet's own pledges (?approver=), or the platform's whole queue",
+        "description": "With ?approver= this is public and scoped to that wallet's own applications, which is what the business portal reads; the contact phone is stripped. Without it, it is the platform's registration queue — every applicant's email, street address, budget and pledge — so it is gated on the platform owner: pass address, ts and signature in the query string, signed over the canonical \"outreach.read\" message from lib/outreach-action.ts. The signature travels in the URL because this is a GET; it is read-only and still expires inside the 5-minute window, so a leaked URL ages out rather than becoming a key.",
+        "parameters": [
+          { "name": "approver", "in": "query", "schema": { "type": "string" }, "description": "scope to one wallet's own pledges; no signature needed" },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["draft", "signed", "registered", "rejected"] }, "description": "filters the owner-gated queue" },
+          { "name": "address", "in": "query", "schema": { "type": "string" }, "description": "the platform owner's address, when no approver is given" },
+          { "name": "ts", "in": "query", "schema": { "type": "integer", "format": "int64" }, "description": "milliseconds since the epoch, as signed" },
+          { "name": "signature", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "applications" },
+          "400": { "description": "approver is not an address" },
+          "401": { "description": "the unscoped queue was asked for without a fresh platform-owner signature" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "WalletAuth": {
+        "type": "object",
+        "description": "A wallet signature over a canonical message, checked ERC-1271/6492-aware so it works for a smart account that has not been deployed yet. The window is lopsided on purpose: a signature may be up to 5 minutes old, because a slow request genuinely takes time, but no more than 2 minutes ahead of the server's clock, because nothing legitimate signs for later. Stamp ts from the device that signs — it is inside the signed text and cannot be corrected afterwards.",
+        "required": ["address", "ts", "signature"],
+        "properties": {
+          "address": { "type": "string", "description": "the signing wallet" },
+          "ts": { "type": "integer", "format": "int64", "description": "milliseconds since the epoch, the same value that was signed" },
+          "signature": { "type": "string" }
+        }
       }
     }
   }
