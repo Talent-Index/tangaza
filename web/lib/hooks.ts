@@ -282,9 +282,19 @@ export function useOrgLedger(orgId: bigint = ORG_ID) {
  *
  * `initial` is the list the server already loaded for this business (the public
  * campaign page passes it), shown on first render and refreshed in place.
+ *
+ * `orgId` is required and may be undefined, which is not the same thing as absent.
+ * This used to default to ORG_ID, and a default parameter binds on an explicitly
+ * passed `undefined` too — so callers saying "I do not know the business yet, do not
+ * fetch" (Submit while a campaign link is still loading, the campaign page before its
+ * org arrives) silently got the app's default org instead, and the `orgId !== undefined`
+ * guard below could never be false. On Submit that meant org 1's action list rendered
+ * under a gym campaign, with the first action auto-selected. Making the argument
+ * mandatory keeps the guard honest: no caller gets the default by accident, and every
+ * one of them already passes the org it means.
  */
 export function useEngagementTypes(
-  orgId: bigint | undefined = ORG_ID,
+  orgId: bigint | undefined,
   initial?: EngagementType[]
 ) {
   return useAsync<EngagementType[]>(
