@@ -5,7 +5,7 @@ import { useActiveAccount, useAdminWallet } from "thirdweb/react";
 import { eth_getBalance, getRpcClient } from "thirdweb/rpc";
 import { CHAIN } from "./chain";
 import { client } from "./client";
-import { MIN_ACTION_AVAX, MIN_ACTION_WEI } from "./gas";
+import { MIN_ACTION_WEI } from "./gas";
 import { useChainTick } from "./live";
 
 /**
@@ -26,20 +26,6 @@ import { useChainTick } from "./live";
  * not "you hold AVAX in the slot we picked".
  */
 
-/**
- * The floor, re-exported from lib/gas.ts so there is exactly one place where the
- * number lives.
- *
- * It used to be declared here as a flat 0.001 AVAX, on the reasoning that gas on Fuji
- * is measured in trillionths of an AVAX. On mainnet that was no longer a gate at all:
- * a submission reserves ~0.0038 AVAX before the node will accept it, so every wallet
- * between 0.001 and that reservation was told it was ready and then had its
- * transaction rejected with a raw insufficient-funds error. Importers keep using
- * MIN_ACTION_WEI and MIN_ACTION_AVAX from here; both now come from the gas costs the
- * chain actually charges.
- */
-export { MIN_ACTION_AVAX, MIN_ACTION_WEI };
-
 export interface FundsEntry {
   label: string;
   address: string;
@@ -56,8 +42,10 @@ export interface FundsGate {
    * What this gate was asked for, so the card can name the real number instead of a
    * constant. An approval screen gating on a weight-20 batch and a submit screen
    * gating on one activity are both "not enough AVAX", but they are not the same
-   * amount, and telling someone to find 0.0057 when the send needs 0.0755 wastes a
-   * trip to the exchange.
+   * amount: the submit floor is MIN_SUBMIT_WEI and a twenty-entry batch is
+   * minApproveWei(20), which at the gas figures measured on 2026-12-16 are 0.0045 and
+   * 0.0338 AVAX. Naming the floor at an approver wastes a trip to the exchange,
+   * because they come back with seven times too little and the send still fails.
    */
   requiredWei: bigint;
   entries: FundsEntry[];
@@ -76,6 +64,15 @@ export function formatAvax(wei: bigint): string {
  * nothing specific in mind get the floor, which is the cheapest action in the product;
  * that is the honest default but it is only a floor, and a screen that gates on it
  * while sending something dearer will let the wallet through and then fail on-chain.
+ *
+ * The floor lives in lib/gas.ts rather than here, which is the whole reason that file
+ * exists: this module used to declare it as a flat 0.001 AVAX, on the reasoning that
+ * gas on Fuji is measured in trillionths of an AVAX. On mainnet 0.001 was not a gate
+ * at all. A submission reserves SUBMIT_GAS × the assumed fee cap — 0.003 AVAX — before
+ * a node will accept it, and the gate asks 0.0045 with the safety margin on top, so
+ * every wallet holding between 0.001 and that reservation was told it was ready and
+ * then had its transaction rejected with a raw insufficient-funds error the UI had
+ * nothing to say about.
  */
 export function useFundsGate(requiredWei: bigint = MIN_ACTION_WEI): FundsGate {
   const account = useActiveAccount();
