@@ -27,8 +27,13 @@ import { isDbConfigured, sql } from "./db";
  * On MAINNET every drip is real money, so two extra locks: FAUCET_ALLOW_MAINNET=1
  * must be set explicitly (a Fuji env accidentally pointed at mainnet stays off), and
  * the default daily caps drop (25 per IP, 50 global — the env vars still override).
- * Worst case at the defaults is 50 × 0.01125 ≈ 0.56 AVAX/day, and the global cap is
- * what bounds it: one IP cannot spend more than half a day's budget.
+ * Worst case at the defaults is the global cap times the drip, and both factors are
+ * derived rather than chosen here: the drip is twice the funds gate, which lib/gas.ts
+ * computes from measured gas. At the figures measured on 2026-12-16 that is
+ * 50 × 0.009 = 0.45 AVAX/day — re-measure lib/gas.ts and the day's exposure moves with
+ * it, so size the faucet wallet off the product and not off the number written here.
+ * The global cap is the one that bounds the day: the per-IP cap only stops a single
+ * connection taking more than half of it, so two busy IPs can still spend the lot.
  *
  * FAUCET_PRIVATE_KEY is its own key with its own small balance — never the deployer,
  * never the org. Unset means the faucet is off and the UI falls back to manual
@@ -50,10 +55,15 @@ const GATE_WEI = MIN_ACTION_WEI;
  *
  * An address is funded once ever, so the drip is not "enough to get started" — it is
  * the entire gas budget the member has until somebody tops them up by hand. Twice the
- * gate is the smallest amount that survives being spent: a submission burns a
- * fraction of what it reserves, so after the first one the balance is still above the
- * gate and the second submission goes through, which matters because an ambassador
- * who refers two friends in a week is the normal case and not the exception.
+ * gate is a round multiple chosen because it survives being spent with margin, not
+ * because it is the smallest amount that does: a submission reserves 0.003 AVAX and the
+ * gate asks 0.0045 with the safety margin on top, yet the transaction burns only a
+ * small fraction of that — on the order of 0.0005 AVAX at a 7.5 gwei base fee — so the
+ * strict minimum is one gate plus one burn, around 0.005. Dripping that close to the
+ * line would strand a wallet the first time the base fee moved, whereas at twice the
+ * gate the balance is still comfortably above the gate after the first submission and
+ * the second one goes through, which matters because an ambassador who refers two
+ * friends in a week is the normal case and not the exception.
  *
  * FAUCET_DRIP_AVAX can raise this but not lower it past the gate. A drip that lands
  * below the gate is worse than no drip at all: the address is marked funded forever,
@@ -116,8 +126,26 @@ export type DripResult =
    * unavailable — faucet off, dry, or the send failed: fall back to manual
    * instructions. already-funded / already-dripped — no drip is coming, but for this
    * address the manual route is also the honest answer.
+   *
+   * The two daily caps are separate reasons even though both amount to "come back
+   * later", because the UI cannot give honest advice without knowing which one tripped.
+   * rate-limited is the per-IP cap, and that count is shared by everyone behind one
+   * gym's WiFi, so waiting a few hours or switching to mobile data genuinely fixes it.
+   * faucet-busy is the global cap: the day's whole budget is spent for everybody, a
+   * different network changes nothing, and the only honest options are tomorrow or a
+   * top-up by hand. Reporting both as rate-limited is what had the funds card telling
+   * someone to try mobile data when the faucet was simply empty for the day — and with
+   * 25 per IP against 50 global, the global cap is the one an onboarding push hits.
    */
-  | { ok: false; reason: "unavailable" | "already-funded" | "already-dripped" | "rate-limited" };
+  | {
+      ok: false;
+      reason:
+        | "unavailable"
+        | "already-funded"
+        | "already-dripped"
+        | "rate-limited"
+        | "faucet-busy";
+    };
 
 export async function dripTo(rawAddress: string, ip: string): Promise<DripResult> {
   if (!account || !walletClient || !isDbConfigured) return { ok: false, reason: "unavailable" };
@@ -133,9 +161,12 @@ export async function dripTo(rawAddress: string, ip: string): Promise<DripResult
     from faucet_drips
     where created_at > now() - interval '24 hours'
   `) as { global_count: number; ip_count: number }[];
-  if (global_count >= GLOBAL_DAILY_LIMIT || ip_count >= IP_DAILY_LIMIT) {
-    return { ok: false, reason: "rate-limited" };
-  }
+  // The global cap is tested first so that when both are exhausted the caller hears the
+  // stronger, non-negotiable one. Telling someone behind a maxed-out IP to try mobile
+  // data is good advice; telling them that when the day's budget is gone everywhere
+  // sends them to re-test on a second network for nothing.
+  if (global_count >= GLOBAL_DAILY_LIMIT) return { ok: false, reason: "faucet-busy" };
+  if (ip_count >= IP_DAILY_LIMIT) return { ok: false, reason: "rate-limited" };
 
   // Only wallets actually below the gate get topped up — the gate is the need.
   const balance = await publicClient.getBalance({ address: address as `0x${string}` });
@@ -152,7 +183,10 @@ export async function dripTo(rawAddress: string, ip: string): Promise<DripResult
   if (claimed.length === 0) return { ok: false, reason: "already-dripped" };
 
   try {
-    // Keep a drip's worth in reserve so the faucet's own gas never strands a claim.
+    // Stop while two drips' worth is still in the wallet, not one. The claim row is
+    // already inserted by this point, so a send that failed for want of gas would have
+    // to be unwound; leaving a drip of slack above the transfer means the warning below
+    // fires while there is still something to send, rather than mid-send.
     const reserve = await publicClient.getBalance({ address: account.address });
     if (reserve < dripWei * 2n) {
       console.warn(
