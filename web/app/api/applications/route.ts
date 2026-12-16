@@ -10,12 +10,14 @@ import {
 import { pledgeMessage } from "@/lib/pledge";
 import { isLocationType } from "@/lib/types";
 import { canAutoRegister, registerOrgOnChain } from "@/lib/registrar";
-import { verifySignedText } from "@/lib/verify";
+import { requireOwner, verifySignedText } from "@/lib/verify";
+import { OUTREACH_ACTIONS } from "@/lib/outreach-action";
 
 /**
  * A business applying to run rewards.
  *
- *   GET  ?status=signed – the platform's queue of applications to register
+ *   GET  ?approver=0x…  – one wallet's own pledges, for the business portal
+ *   GET  ?status=signed – the platform's queue, signed for by the owner
  *   POST                – apply, with the pledge signed by the approver's wallet
  *
  * This is an application rather than a registration because `registerOrg` is
@@ -27,7 +29,7 @@ import { verifySignedText } from "@/lib/verify";
 
 export const dynamic = "force-dynamic";
 
-/** These GETs are unauthenticated: a phone number is for the platform, not the page. */
+/** The ?approver= read is unauthenticated: a phone number is for the platform, not the page. */
 function withoutPhone<T extends { contactPhone?: string }>(a: T): Omit<T, "contactPhone"> {
   const { contactPhone: _phone, ...rest } = a;
   return rest;
@@ -42,9 +44,11 @@ function handle(v: unknown): string | undefined {
 }
 
 export async function GET(req: NextRequest) {
+  const params = req.nextUrl.searchParams;
+
   // ?approver= scopes the answer to one wallet's own pledges, which is what the business
   // portal asks for. Without it this is the platform's queue.
-  const approver = req.nextUrl.searchParams.get("approver");
+  const approver = params.get("approver");
   if (approver) {
     if (!isAddress(approver)) {
       return NextResponse.json({ error: "approver must be an address" }, { status: 400 });
@@ -54,7 +58,33 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const status = req.nextUrl.searchParams.get("status") as ApplicationStatus | null;
+  /**
+   * The unscoped form is the platform's own registration queue, and it answers with
+   * every applicant's contact email, street address, budget and pledge — the same
+   * material the outreach console exists to keep behind the owner's wallet. It was open
+   * to anyone who guessed the path, which made every business that has ever applied a
+   * free lead list for a competitor, and these are people who gave us a phone number on
+   * the understanding that we would call them.
+   *
+   * requireOwner is the right gate rather than a narrower scope because there is no
+   * narrower scope to use: an application has no org to scope by until the platform
+   * registers it, and the only reader of the full list is /admin, which is the platform
+   * operator by definition. Per-applicant reads already have their own form above, so
+   * closing this one costs a business nothing. The signature travels in the query string
+   * because this is a GET; it is read-only and still expires inside the signature window,
+   * so a leaked URL ages out rather than becoming a key.
+   */
+  const ok = await requireOwner({
+    address: params.get("address") ?? "",
+    action: OUTREACH_ACTIONS.read,
+    ts: Number(params.get("ts") ?? NaN),
+    signature: params.get("signature") ?? "",
+  });
+  if (!ok.ok) {
+    return NextResponse.json({ error: ok.reason }, { status: 401 });
+  }
+
+  const status = params.get("status") as ApplicationStatus | null;
   const applications = await listApplications(status ?? undefined);
   return NextResponse.json({ applications: applications.map(withoutPhone) });
 }
