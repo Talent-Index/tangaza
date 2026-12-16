@@ -19,12 +19,18 @@ import {
   Spinner,
   StatRow,
 } from "@/components/ui";
-import { CREDIT_VALUE_KES } from "@/lib/chain";
 import { isConfigured } from "@/lib/client";
 import { advocateName, kes, kesLabel, shortAddress, timeAgo } from "@/lib/format";
 import { isCampaignLive } from "@/lib/campaigns";
-import { useAdvocateLabels, useCampaigns, useOrg, useOrgLedger, type Campaign } from "@/lib/hooks";
-import { goalMeta } from "@/lib/types";
+import {
+  useAdvocateLabels,
+  useCampaigns,
+  useOrg,
+  useOrgLedger,
+  useRewardLedger,
+  type Campaign,
+} from "@/lib/hooks";
+import { currencySymbol, goalMeta } from "@/lib/types";
 import { FundingOverviewLink } from "@/components/payments/FundingScreen";
 import { ORG_ACTIONS, signOrgAction } from "@/lib/org-action";
 
@@ -137,6 +143,33 @@ function EditableOrgName({
   );
 }
 
+/**
+ * What a count of rewards is worth in money, when the campaign's reward has an amount in
+ * a currency. A discount is a percentage off a sale rather than a sum the business hands
+ * over, so it has no cash value here — the same rule the liability table applies, so the
+ * two pages cannot disagree about what a campaign costs.
+ */
+function rewardValue(
+  campaign: Campaign,
+  count: number
+): { currency: string; amount: number } | null {
+  if (campaign.rewardAmount == null || campaign.rewardKind === "discount" || !count) return null;
+  return { currency: campaign.rewardCurrency ?? "KES", amount: campaign.rewardAmount * count };
+}
+
+function sumByCurrency(items: Array<{ currency: string; amount: number } | null>) {
+  const out = new Map<string, number>();
+  for (const v of items) if (v) out.set(v.currency, (out.get(v.currency) ?? 0) + v.amount);
+  return [...out.entries()];
+}
+
+const money = (currency: string, amount: number) =>
+  `${currencySymbol(currency)}${amount.toLocaleString("en-GB")}`.trim();
+
+/** "KSh 4,500 + $20" — campaigns may each price their reward in their own currency. */
+const moneyList = (totals: Array<[string, number]>) =>
+  totals.map(([currency, amount]) => money(currency, amount)).join(" + ");
+
 function Overview() {
   const { orgId, orgName, refreshOrgName } = useOrgAccessContext();
   const isApprover = useIsApprover();
@@ -145,15 +178,21 @@ function Overview() {
   const ledger = useOrgLedger(orgId);
   const labels = useAdvocateLabels(orgId);
   const campaigns = useCampaigns(orgId);
+  const rewards = useRewardLedger(orgId);
 
   // Real name if they ever submitted through the app; pseudonym otherwise.
   const nameOf = (address: string) =>
     labels.get(address.toLowerCase()) ?? advocateName(address);
 
   if (!isConfigured) return <ConfigWarning />;
-  if (org.error) return <ErrorNote>{org.error}</ErrorNote>;
 
+  // useOrg keeps the previous answer across a failed refetch on purpose (lib/hooks.ts), and
+  // lib/funds.ts holds the last balance through a transient RPC failure for the same reason:
+  // the public Avalanche RPC rate-limits without warning, and one 429 mid-review used to
+  // replace a populated dashboard with a bare error string. Only show the error on its own
+  // when there is nothing to show instead; otherwise keep the numbers and mark them stale.
   if (!org.data) {
+    if (org.error) return <ErrorNote>{org.error}</ErrorNote>;
     return (
       <div className="grid place-items-center py-32">
         <Spinner className="size-6" />
@@ -168,11 +207,63 @@ function Overview() {
   const activities = Number(org.data.approvedActivities);
   const advocates = ledger.data?.leaderboard.length ?? 0;
 
-  const costPerActivity = activities > 0 ? issued / activities : 0;
   const started = activities > 0;
   const capPct = cap > 0 ? Math.min(100, (issued / cap) * 100) : 0;
   const recent = ledger.data?.recent ?? [];
   const top = ledger.data?.leaderboard ?? [];
+
+  // The money tiles are the reward the business chose, not the contract's credit ledger.
+  // issuedKES only moves when one ambassador crosses a twenty-approval milestone, and then
+  // by a fixed KES 500 — in a two-week pilot where fifty members each bring a friend nobody
+  // gets near that, so the tiles used to read KES 0 while the gym had already handed over a
+  // dozen free weeks. The reward ledger knows what each campaign promised, who earned it,
+  // what was handed over and what is still owed.
+  const rewardRows = rewards.data?.ledger.filter((l) => l.campaign.rewardKind) ?? [];
+  const pricedRows = rewardRows.filter((l) => rewardValue(l.campaign, 1));
+  const givenValue = sumByCurrency(rewardRows.map((l) => rewardValue(l.campaign, l.given)));
+  const owedValue = sumByCurrency(rewardRows.map((l) => rewardValue(l.campaign, l.owed)));
+  const earnedValue = sumByCurrency(rewardRows.map((l) => rewardValue(l.campaign, l.earned)));
+  const givenCount = rewardRows.reduce((n, l) => n + l.given, 0);
+  const owedCount = rewardRows.reduce((n, l) => n + l.owed, 0);
+
+  // Only approvals under a campaign whose reward has a cash amount belong in the divisor;
+  // folding in approvals from a campaign that pays a T-shirt would make cash campaigns look
+  // cheaper than they are.
+  const pricedApproved = pricedRows.reduce((n, l) => n + l.campaign.approvedCount, 0);
+  const costPerActivity: Array<[string, number]> =
+    pricedApproved > 0
+      ? earnedValue.map(([currency, amount]): [string, number] => [
+          currency,
+          Math.round(amount / pricedApproved),
+        ])
+      : [];
+
+  // A campaign with no reward set and a campaign whose reward costs nothing both print
+  // KES 0, and they mean opposite things — so count the campaigns that have approvals but
+  // no priced reward and say which case this is instead of showing a zero.
+  const earning = (campaigns.data ?? []).filter((c) => c.approvedCount > 0);
+  const unconfigured = earning.filter((c) => !c.rewardKind).length;
+  const inKind = earning.filter((c) => c.rewardKind && !rewardValue(c, 1)).length;
+
+  // A failed rewards read must not read as "you have given nothing": say it is unavailable.
+  const rewardsBroken = Boolean(rewards.error) && !rewards.data;
+  const rewardsLoading = rewards.loading && !rewards.data;
+
+  // Each ambassador's reward in money, from the campaigns they earned under. The old column
+  // multiplied on-chain credits by KES 500, so it printed KES 0 next to someone the gym had
+  // already paid.
+  const earnedByAdvocate = new Map<string, Map<string, number>>();
+  for (const row of rewardRows) {
+    for (const person of row.people) {
+      const value = rewardValue(row.campaign, person.earned);
+      if (!value) continue;
+      const key = person.advocate.toLowerCase();
+      const totals = earnedByAdvocate.get(key) ?? new Map<string, number>();
+      totals.set(value.currency, (totals.get(value.currency) ?? 0) + value.amount);
+      earnedByAdvocate.set(key, totals);
+    }
+  }
+  const earnedBy = (address: string) => [...(earnedByAdvocate.get(address.toLowerCase()) ?? [])];
 
   const gridBg = {
     backgroundImage:
@@ -197,6 +288,12 @@ function Overview() {
             {org.data.active ? "Accepting approvals" : "Paused"}
           </Pill>
         </div>
+        {org.error ? (
+          <StaleNote>
+            These figures are the last ones that came back. The newest read failed ({org.error}) —
+            it retries every few seconds.
+          </StaleNote>
+        ) : null}
         <div className="mt-3">
           <EditableOrgName
             orgId={String(orgId)}
@@ -225,25 +322,71 @@ function Overview() {
             label="Approved activities"
             value={started ? kes(activities) : "No approved activity yet"}
             hint={
-              started
-                ? `${advocates} ambassador${advocates === 1 ? "" : "s"} taking part`
-                : "Verified actions appear here."
+              !started
+                ? "Verified actions appear here."
+                : !ledger.data
+                  ? ledger.error
+                    ? "Ambassador count unavailable right now."
+                    : "Counting ambassadors…"
+                  : `${advocates} ambassador${advocates === 1 ? "" : "s"} taking part`
             }
           />
           <OverviewStat
-            label="Committed rewards"
-            value={issued > 0 ? kesLabel(issued) : "Nothing committed yet"}
-            hint={issued > 0 ? "given by you" : "You give the reward yourself."}
+            label="Rewards given"
+            value={
+              rewardsBroken
+                ? "Unavailable right now"
+                : rewardsLoading
+                  ? "…"
+                  : givenValue.length
+                    ? moneyList(givenValue)
+                    : givenCount > 0
+                      ? `${givenCount} reward${givenCount === 1 ? "" : "s"} handed over`
+                      : unconfigured > 0 && rewardRows.length === 0
+                        ? "No reward set yet"
+                        : "Nothing given yet"
+            }
+            hint={
+              unconfigured > 0
+                ? `${unconfigured} campaign${unconfigured === 1 ? " has" : "s have"} approvals but no reward set.`
+                : "What you have marked as handed over."
+            }
           />
           <OverviewStat
             label="Outstanding liability"
-            value={outstanding > 0 ? kesLabel(outstanding) : "No liability yet"}
-            hint="Unclaimed approved rewards sit here."
+            value={
+              rewardsBroken
+                ? "Unavailable right now"
+                : rewardsLoading
+                  ? "…"
+                  : owedValue.length
+                    ? moneyList(owedValue)
+                    : owedCount > 0
+                      ? `${owedCount} reward${owedCount === 1 ? "" : "s"} owed`
+                      : "No liability yet"
+            }
+            hint="Earned by your ambassadors, not yet handed over."
           />
           <OverviewStat
             label="Cost per activity"
-            value={started ? kesLabel(Math.round(costPerActivity)) : "Available after approval"}
-            hint="A practical view of reward cost."
+            value={
+              rewardsBroken
+                ? "Unavailable right now"
+                : rewardsLoading
+                  ? "…"
+                  : costPerActivity.length
+                    ? moneyList(costPerActivity)
+                    : !started
+                      ? "Available after approval"
+                      : inKind > 0
+                        ? "Reward has no cash amount"
+                        : "No reward set yet"
+            }
+            hint={
+              costPerActivity.length
+                ? `Across ${kes(pricedApproved)} approved action${pricedApproved === 1 ? "" : "s"} on campaigns with a reward amount.`
+                : "Put an amount on a campaign's reward to see this."
+            }
           />
         </div>
       </section>
@@ -264,8 +407,14 @@ function Overview() {
               ? "This is what you have given and what you still owe. You choose the reward."
               : "Until a campaign begins, there is nothing to give yet."}
           </p>
+          {/*
+           * This bar is the on-chain credit cap, not the reward tiles above it. Credits mint
+           * at a fixed KES 500 when one ambassador reaches a milestone, so calling it
+           * "rewards given" invited the owner to read it as the perks they handed over and
+           * then wonder why the two disagreed. /org/liability explains the credit model.
+           */}
           <div className="mt-6 flex items-center justify-between text-sm font-semibold">
-            <span>Rewards given</span>
+            <span>Milestone credits issued</span>
             <span className="tabular text-mist-400">
               {cap > 0 ? `${kesLabel(cap)} cap` : "Not set"}
             </span>
@@ -274,7 +423,8 @@ function Overview() {
             <div className="h-full rounded-full bg-crimson-500 transition-all" style={{ width: `${capPct}%` }} />
           </div>
           <p className="mt-2 text-xs text-mist-500">
-            {kesLabel(issued)} committed · {kesLabel(outstanding)} outstanding
+            {kesLabel(issued)} issued · {kesLabel(outstanding)} unclaimed · separate from the
+            reward you give yourself
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Button href={started ? "/org/liability" : "/org/campaigns"}>
@@ -320,7 +470,14 @@ function Overview() {
       {/* Top advocates + recent activity */}
       <section className="grid gap-5 lg:grid-cols-2">
         <Panel title="Top ambassadors" icon="👥">
-          {ledger.loading && !ledger.data ? (
+          {/*
+           * The leaderboard is replayed from chain events, which can fail on its own while
+           * the contract reads above still succeed. Saying "no one yet" in that state tells
+           * a business its ambassadors are gone, so name the failure instead.
+           */}
+          {ledger.error && !ledger.data ? (
+            <ErrorNote>{ledger.error}</ErrorNote>
+          ) : ledger.loading && !ledger.data ? (
             <div className="grid place-items-center py-10">
               <Spinner />
             </div>
@@ -339,16 +496,34 @@ function Overview() {
                   </span>
                   <span className="tabular text-mist-400">{row.activities}</span>
                   <span className="tabular w-24 text-right font-semibold">
-                    {kesLabel(row.creditsEarned * Number(CREDIT_VALUE_KES))}
+                    {moneyList(earnedBy(row.address)) || "—"}
                   </span>
                 </li>
               ))}
             </ul>
           )}
+          {ledger.error && ledger.data ? (
+            <StaleNote>
+              This list is the last one that loaded; the newest read failed. It retries on its
+              own.
+            </StaleNote>
+          ) : null}
         </Panel>
 
         <Panel title="Recent verified activity" icon="✓">
-          {recent.length === 0 ? (
+          {/*
+           * Three states used to print the same sentence: still loading, failed to load, and
+           * genuinely nothing approved. A business that reads "no verified activity yet"
+           * while the event replay is merely slow or rate-limited concludes the product lost
+           * its records, so each state now says what is actually true.
+           */}
+          {ledger.error && !ledger.data ? (
+            <ErrorNote>{ledger.error}</ErrorNote>
+          ) : ledger.loading && !ledger.data ? (
+            <div className="grid place-items-center py-10">
+              <Spinner />
+            </div>
+          ) : recent.length === 0 ? (
             <DashedEmpty>
               No verified activity yet. Approval records will appear here when your team
               reviews them.
@@ -375,6 +550,12 @@ function Overview() {
               ))}
             </ul>
           )}
+          {ledger.error && ledger.data ? (
+            <StaleNote>
+              This feed is the last one that loaded; the newest read failed. It retries on its
+              own.
+            </StaleNote>
+          ) : null}
         </Panel>
       </section>
     </div>
@@ -495,6 +676,19 @@ function Panel({
       </div>
       <div className="mt-4">{children}</div>
     </div>
+  );
+}
+
+/**
+ * Numbers that are real but a moment old. Quieter than ErrorNote on purpose: the figures
+ * beside it are still the business's own, and a red box over a working dashboard reads as
+ * "your data is wrong" when the truth is only "we could not refresh just now".
+ */
+function StaleNote({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="mt-3 rounded-lg border border-amber-glow/40 bg-amber-glow/5 px-3 py-2 text-xs leading-relaxed text-amber-glow">
+      {children}
+    </p>
   );
 }
 
