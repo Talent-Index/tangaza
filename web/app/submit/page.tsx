@@ -128,15 +128,28 @@ function SubmitForm() {
    * two queue rows, two approvals, two lots of gas, for one piece of work. So the salt
    * outlives the page, not merely the press.
    *
-   * What it must not outlive is the submission attempt it was minted for. Filing one ends
-   * that attempt, and so does the form ceasing to describe it — a different engagement
-   * picked, different evidence attached. A salt that survives those changes is reused by
-   * a submission it was never minted for, which for an engagement carrying no proof URL
-   * (a referral) means referral #2 hashes to exactly referral #1's fingerprint: the
-   * collision this salt exists to remove, rebuilt one layer up out of the persistence
-   * that was meant to protect it. See discardProofSalt below for where that ends.
+   * What it must not outlive is the submission it was minted for. A salt reused by a
+   * different submission rebuilds the very collision it exists to remove: for an
+   * engagement carrying no proof URL — a referral — referral #2 would hash to exactly
+   * referral #1's fingerprint, the lookup would answer with #1's log, and one on-chain
+   * event would again stand for two pieces of work.
+   *
+   * So the salt is held against what it was minted for, rather than thrown away the
+   * moment the form changes. Discarding on edit was the first attempt at this and it
+   * broke the promise above from the other side: a member who picked a different
+   * engagement and then picked the original one back had no salt for a submission that
+   * may well be on-chain, and the next press filed it twice. Keying the salt by
+   * (engagement, proof) makes both directions right — coming back to an attempt finds
+   * its salt, and moving to a different one cannot borrow it.
+   *
+   * The note is deliberately not part of the key. It is not in the hash, so a member who
+   * tidies their description between a timed-out press and the retry the error copy asks
+   * them for is still retrying the same submission.
    */
-  const proofSaltRef = useRef<string | null>(null);
+  const SALT_KEYS_KEPT = 8;
+  const proofSaltsRef = useRef<Map<string, string>>(new Map());
+  const saltKeyFor = (typeId: string | null, proofUrl?: string) =>
+    `${typeId ?? ""}|${proofUrl ?? ""}`;
   // Pressing Send while disconnected opens the connect dialog and remembers the
   // intent, so the submission continues by itself the moment a wallet is connected.
   const [showConnect, setShowConnect] = useState(false);
@@ -149,7 +162,7 @@ function SubmitForm() {
    * sessionStorage keyed by URL — restored after the round trip (post-hydration, so
    * the server and first client render agree), cleared once the submission lands. The
    * proof salt travels with it rather than in the ref alone, because a draft that comes
-   * back without its salt is how one referral gets filed twice (see proofSaltRef above).
+   * back without its salts is how one referral gets filed twice (see proofSaltsRef above).
    */
   const draftKey = `submit-draft:${campaignSlug ?? orgId.toString()}`;
   /**
@@ -160,9 +173,13 @@ function SubmitForm() {
    * the form again would come back to a draft with no salt in it, which is precisely the
    * double-file this persistence exists to prevent.
    */
-  const saveDraft = (proofSalt: string | null) => {
+  const saveDraft = () => {
     try {
-      sessionStorage.setItem(draftKey, JSON.stringify({ selectedId, proof, note, proofSalt }));
+      // Youngest last in a Map's insertion order, so the tail is what a member is most
+      // likely to come back to. Bounded because this is sessionStorage and an unbounded
+      // list of 32-hex strings is a slow leak nobody would ever look for.
+      const salts = [...proofSaltsRef.current.entries()].slice(-SALT_KEYS_KEPT);
+      sessionStorage.setItem(draftKey, JSON.stringify({ selectedId, proof, note, salts }));
     } catch {
       /* storage full or blocked — the draft is a courtesy */
     }
@@ -175,17 +192,24 @@ function SubmitForm() {
         selectedId?: string;
         proof?: string;
         note?: string;
-        proofSalt?: unknown;
+        salts?: unknown;
       };
       if (d.selectedId) setSelectedId(d.selectedId);
       if (d.proof) setProof(d.proof);
       if (d.note) setNote(d.note);
-      // Guarded by isProofSalt because this value goes straight into a keccak hash and
-      // then into the submissions row: anything that is not 32 hex characters we minted
-      // is not a salt, and silently hashing it would produce a fingerprint the server
-      // cannot reproduce. A draft written before this change simply has no salt, so the
-      // next press mints one — the same first-press behaviour as any other new form.
-      if (isProofSalt(d.proofSalt)) proofSaltRef.current = d.proofSalt;
+      // Each value is guarded by isProofSalt because it goes straight into a keccak hash
+      // and then into the submissions row: anything that is not 32 hex characters we
+      // minted is not a salt, and silently hashing it would produce a fingerprint the
+      // server cannot reproduce. A draft written before this change carries no `salts`
+      // at all, so the next press mints one — the same first-press behaviour as any
+      // other new form.
+      if (Array.isArray(d.salts)) {
+        for (const pair of d.salts) {
+          if (!Array.isArray(pair) || pair.length !== 2) continue;
+          const [k, v] = pair as [unknown, unknown];
+          if (typeof k === "string" && isProofSalt(v)) proofSaltsRef.current.set(k, v);
+        }
+      }
     } catch {
       /* a malformed draft is not worth an error — start blank */
     }
@@ -194,7 +218,7 @@ function SubmitForm() {
   useEffect(() => {
     try {
       if (done || (!proof && !note)) sessionStorage.removeItem(draftKey);
-      else saveDraft(proofSaltRef.current);
+      else saveDraft();
     } catch {
       /* storage full or blocked — the draft is a courtesy */
     }
@@ -202,60 +226,28 @@ function SubmitForm() {
   }, [draftKey, selectedId, proof, note, done]);
 
   /**
-   * Ends this attempt's claim on its salt.
+   * Choosing a different engagement starts a different submission, so the proof field is
+   * emptied — that evidence belonged to the old one. The salt is not touched: it is held
+   * against the (engagement, proof) pair it was minted for, so it neither follows the
+   * member to the new engagement nor is lost if they come back to this one.
    *
-   * A salt is only meaningful in company: what the chain holds is keccak(salt | proofUrl)
-   * under one engagement type, and (orgId, advocate, that hash, that type) is what both
-   * recovery lookups match on. So once the form names a different engagement or different
-   * evidence, the carried salt cannot name any transaction this member has ever sent. It
-   * then costs two things and buys nothing — eighteen sequential eth_getLogs windows
-   * spent establishing that a hash nobody ever signed is indeed not on-chain, and, where
-   * the engagement carries no proof URL to tell two submissions apart, a second referral
-   * whose fingerprint is identical to the first's. The lookup would answer that second
-   * press with the first referral's log, we would skip a send that never happened, and
-   * one on-chain event would again stand for two pieces of work.
-   *
-   * Only the ref is cleared here. Every caller changes selectedId or proof in the same
-   * event, so the draft effect above fires on that change and rewrites the stored draft
-   * without a salt in it — no second write needed, unlike the mint in submit(), which
-   * changes none of that effect's dependencies.
-   *
-   * Editing the note deliberately does not come through here. The note is not part of the
-   * hash, so a member who tidies their description between a timed-out press and the
-   * retry the error copy asks them for is still retrying the same submission; dropping
-   * the salt there would hand awaitSubmissionOnChain a hash the first attempt never
-   * signed and file the activity twice.
-   */
-  const discardProofSalt = () => {
-    proofSaltRef.current = null;
-  };
-
-  /**
-   * Choosing a different engagement starts a different submission: the proof field is
-   * emptied because that evidence belonged to the old one, and the salt goes with it for
-   * the same reason. Re-picking the engagement that is already selected leaves all three
-   * alone — a radio only reports becoming checked, so this costs nothing, and it keeps the
-   * proof and its salt in step rather than wiping one and keeping the other.
+   * Re-picking the engagement already selected leaves everything alone. A radio only
+   * reports becoming checked, so this costs nothing, and it stops a stray re-render
+   * clearing proof the member has already attached.
    */
   const chooseEngagement = (id: string) => {
     if (id === selectedId) return;
-    discardProofSalt();
     setSelectedId(id);
     setProof("");
   };
 
   /**
-   * New evidence, new submission. Every member-driven change to the proof goes through
-   * here — the URL field, a finished upload, and the photo field's "Replace", which hands
-   * back "" — so none of them can leave the previous attempt's salt attached to evidence
-   * it was never minted for. Restoring the draft on mount sets `proof` directly instead,
-   * because that is the one case that must keep the salt: the same attempt coming back
-   * from a reload or the social-login redirect.
+   * New evidence is a different submission, and it gets a different salt — but by being
+   * a different key, not by destroying the old one. A member who replaces a photo and
+   * then restores the original link is back on the first attempt, and its salt is still
+   * there to find whatever that attempt put on-chain.
    */
-  const changeProof = (next: string) => {
-    if (next !== proof) discardProofSalt();
-    setProof(next);
-  };
+  const changeProof = (next: string) => setProof(next);
 
   // Inside a campaign, only the engagements that campaign counts are offered.
   const allTypes = engagements.data ?? [];
@@ -349,13 +341,14 @@ function SubmitForm() {
        * after a reload or a social-login redirect. That distinction is what decides
        * whether the chain is worth searching below, so it is captured before the mint.
        */
-      const carriedSalt = proofSaltRef.current;
+      const saltKey = saltKeyFor(selected.id, proofUrl);
+      const carriedSalt = proofSaltsRef.current.get(saltKey) ?? null;
       const proofSalt = carriedSalt ?? newProofSalt();
-      proofSaltRef.current = proofSalt;
+      proofSaltsRef.current.set(saltKey, proofSalt);
       // Persisted now, not on the next render: if this send times out and the member
       // reloads, the salt has to still be with the draft or the retry hashes to
       // something the first attempt never signed. See saveDraft above.
-      if (!carriedSalt) saveDraft(proofSalt);
+      if (!carriedSalt) saveDraft();
       const proofHash = proofHashOf(proofUrl, proofSalt);
       const onChain = {
         orgId,
@@ -518,7 +511,7 @@ function SubmitForm() {
       // next mount finding no salt in the draft, which the effect above sees to by
       // clearing the draft once `done` is set. This line is the belt to that braces:
       // whatever else happens in this mount, a salt already on-chain is not reused.
-      proofSaltRef.current = null;
+      proofSaltsRef.current.delete(saltKey);
       setDone(txHash);
       success("Activity submitted — waiting for approval");
       setTimeout(() => router.push("/"), 3200);
