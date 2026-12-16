@@ -6,6 +6,35 @@ import { activityApprovedEvent, activitySubmittedEvent } from "./events";
 import { accountHasCode } from "./warmup";
 
 /**
+ * Windows of 100 blocks because that is all Avalanche's PUBLIC mainnet RPC allows for
+ * eth_getLogs — 100 inclusive is accepted, 101 comes back "block range too large" — and
+ * this must work on the RPC fallback path, not just via Insight. lib/events.ts scans in
+ * the same 100-block windows for the same reason. 18 windows ≈ 1,800 blocks ≈ an hour of
+ * 2-second C-Chain blocks — a stuck op resolves well within it — and only the recovery
+ * path pays for the extra calls.
+ */
+const WINDOW = 100n;
+const LOOKBACK_WINDOWS = 18;
+
+/**
+ * Which submission a recovery lookup is asking about.
+ *
+ * `proofHash` is the identity: since migration 026 it commits to a random per-submission
+ * salt as well as the proof URL (lib/proof.ts), so two referrals by the same ambassador
+ * in the same business no longer hash alike. `activityType` is optional and exists for
+ * the rows that predate that salt — they still hash the bare proof URL, and referrals
+ * carry no URL at all, so an unsalted hash can still name several submissions. Comparing
+ * the type as well narrows those collisions to submissions of the same engagement, and
+ * when the caller omits it the lookup behaves exactly as it did before.
+ */
+export interface SubmissionLookup {
+  orgId: bigint;
+  advocate: string;
+  proofHash: `0x${string}`;
+  activityType?: number;
+}
+
+/**
  * Finds an ActivitySubmitted the advocate already managed to get on-chain.
  *
  * Why this exists: the first transaction a smart account ever sends also deploys the
@@ -13,22 +42,16 @@ import { accountHasCode } from "./warmup";
  * the client shows "timeout" while the op quietly mines a minute later. Retrying then
  * fails with AA25 ("another deployment operation for this sender is already being
  * processed") until the bundler clears. So before sending anything, and again after a
- * timeout, we simply look at the chain: if the submission with this exact proof hash
- * is already there, use it instead of sending a duplicate.
+ * timeout, we simply look at the chain: if this submission is already there, use it
+ * instead of sending a duplicate.
  *
- * Windows of 100 blocks because that is all Avalanche's PUBLIC mainnet RPC allows for
- * eth_getLogs (Fuji's allowed 1000) and this must work on the RPC fallback path, not
- * just via Insight. 18 windows ≈ 1,800 blocks ≈ an hour of C-Chain blocks — a stuck
- * op resolves well within it — and only the recovery path pays for the extra calls.
+ * What makes that safe is that the proof hash now names one submission rather than one
+ * piece of evidence. Before the salt, a second referral hashed to the same value as the
+ * first, found the first one's log here, and reported it as its own — so the second
+ * referral was never recorded at all. Anything written before migration 026 still hashes
+ * unsalted, which is why the optional activityType is compared too.
  */
-const WINDOW = 100n;
-const LOOKBACK_WINDOWS = 18;
-
-export async function findSubmissionOnChain(p: {
-  orgId: bigint;
-  advocate: string;
-  proofHash: `0x${string}`;
-}): Promise<string | null> {
+export async function findSubmissionOnChain(p: SubmissionLookup): Promise<string | null> {
   const rpc = getRpcClient({ client, chain: CHAIN });
   const tip = await eth_blockNumber(rpc);
   const advocate = p.advocate.toLowerCase();
@@ -49,11 +72,13 @@ export async function findSubmissionOnChain(p: {
         orgId: bigint;
         advocate: string;
         proofHash: `0x${string}`;
+        activityType: number;
       };
       if (
         args.orgId === p.orgId &&
         args.advocate.toLowerCase() === advocate &&
-        args.proofHash === p.proofHash
+        args.proofHash === p.proofHash &&
+        (p.activityType === undefined || Number(args.activityType) === p.activityType)
       ) {
         return e.transactionHash;
       }
@@ -64,7 +89,7 @@ export async function findSubmissionOnChain(p: {
 
 /** Keep looking for a while — the op that "timed out" usually mines shortly after. */
 export async function awaitSubmissionOnChain(
-  p: { orgId: bigint; advocate: string; proofHash: `0x${string}` },
+  p: SubmissionLookup,
   timeoutMs = 90_000,
   intervalMs = 5_000
 ): Promise<string | null> {
@@ -83,12 +108,12 @@ export async function awaitSubmissionOnChain(
  * usually still in flight, and the org clicking Approve again is how duplicates and
  * AA25 lockouts happen. Watch the chain for the ActivityApproved that matches this
  * exact submission instead.
+ *
+ * Same identity rules as the submission side: the salted proof hash is what makes
+ * "this exact submission" true, and activityType is the extra guard for unsalted rows,
+ * where one approval log could otherwise answer for a different engagement entirely.
  */
-export async function findApprovalOnChain(p: {
-  orgId: bigint;
-  advocate: string;
-  proofHash: `0x${string}`;
-}): Promise<string | null> {
+export async function findApprovalOnChain(p: SubmissionLookup): Promise<string | null> {
   const rpc = getRpcClient({ client, chain: CHAIN });
   const tip = await eth_blockNumber(rpc);
   const advocate = p.advocate.toLowerCase();
@@ -103,11 +128,17 @@ export async function findApprovalOnChain(p: {
       toBlock,
     });
     for (const e of [...events].reverse()) {
-      const args = e.args as { orgId: bigint; advocate: string; proofHash: `0x${string}` };
+      const args = e.args as {
+        orgId: bigint;
+        advocate: string;
+        proofHash: `0x${string}`;
+        activityType: number;
+      };
       if (
         args.orgId === p.orgId &&
         args.advocate.toLowerCase() === advocate &&
-        args.proofHash === p.proofHash
+        args.proofHash === p.proofHash &&
+        (p.activityType === undefined || Number(args.activityType) === p.activityType)
       ) {
         return e.transactionHash;
       }
@@ -117,7 +148,7 @@ export async function findApprovalOnChain(p: {
 }
 
 export async function awaitApprovalOnChain(
-  p: { orgId: bigint; advocate: string; proofHash: `0x${string}` },
+  p: SubmissionLookup,
   timeoutMs = 4 * 60_000,
   intervalMs = 6_000
 ): Promise<string | null> {
