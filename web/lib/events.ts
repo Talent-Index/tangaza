@@ -51,8 +51,9 @@ const WINDOW = 100n;
 // until the public RPC rate-limited everything else the page needed. 500 windows is
 // ~50,000 blocks, around the last 28 hours of 2-second C-Chain blocks: long enough to
 // cover anything that happened while the Data API was down, short enough to complete. The
-// Data API path above is the one that sees the contract's whole history; this one is a
-// stopgap, and when it truncates it says so twice: in the console (throttled, see
+// Data API path above sees far more of the history (its own cap is the newest 1,000
+// contract transactions, see DATA_API_TX_CAP); this one is a stopgap, and when it
+// truncates it says so twice: in the console (throttled, see
 // warnTruncated) and in the `partial` flag it hands back, because the liability curve
 // accumulates from zero and a truncated scan renders a business as owing almost nothing
 // rather than as having a short history.
@@ -91,10 +92,12 @@ type ScannedLogs = Awaited<ReturnType<typeof getContractEvents>>;
 export interface EventFetch {
   logs: ScannedLogs;
   /**
-   * True when these logs are only the tail of the contract's history — the fallback scan
-   * ran and the MAX_LOOKBACK clamp cut it short of the deploy block. Every running total
-   * built from them starts mid-story, so a caller that shows cumulative figures has to
-   * say so rather than present them as the whole picture.
+   * True when these logs are only the tail of the contract's history. Either path can be
+   * cut short: the fallback scan by the MAX_LOOKBACK clamp stopping it above the deploy
+   * block, the indexed path by listContractTxHashes' page cap (see DATA_API_TX_CAP) once
+   * the contract has more transactions than it will page through. Both lose the *oldest*
+   * entries, so every running total built from them starts mid-story and a caller that
+   * shows cumulative figures has to say so rather than present them as the whole picture.
    */
   partial: boolean;
 }
@@ -107,12 +110,16 @@ export interface EventFetch {
  * contract has actually done, immune to the RPC's 100-block eth_getLogs cap, and not
  * dependent on thirdweb Insight being up. The window scan below survives as the
  * fallback so an AvaCloud outage costs speed, not data — though only the last
- * MAX_LOOKBACK blocks of it, which is the price of a fallback that finishes, and which
- * is why the result carries `partial` instead of pretending the two paths are equal.
+ * MAX_LOOKBACK blocks of it, which is the price of a fallback that finishes.
+ *
+ * Neither path promises the whole history, which is what `partial` on the result is for.
+ * The fallback is cut off by blocks, the indexed path by transaction count, and a caller
+ * folding running totals needs to know either way — so both paths compute the flag, and
+ * neither hard-codes it false.
  */
 export async function fetchEvents(events: PreparedEvent[]): Promise<EventFetch> {
   try {
-    return { logs: await fetchEventsViaDataApi(events), partial: false };
+    return await fetchEventsViaDataApi(events);
   } catch (err) {
     console.warn(
       "[ubu-tangaza] Data API unavailable, falling back to block scanning:",
@@ -122,7 +129,27 @@ export async function fetchEvents(events: PreparedEvent[]): Promise<EventFetch> 
   }
 }
 
-async function fetchEventsViaDataApi(events: PreparedEvent[]) {
+// lib/avacloud.ts stops paging listContractTxHashes after 10 pages of 100, and the Data API
+// answers newest-first, so past 1,000 contract transactions it is the *oldest* that are
+// dropped — the same shape of loss as a clamped fallback scan and just as damaging, because
+// loadOrgLedger accumulates issued and redeemed from zero: a history missing its beginning
+// does not draw a shorter curve, it draws a business that has barely issued anything and
+// owes almost nothing. That is why this path can no longer report partial: false.
+//
+// A list that arrives at the cap is the signal available from here: if the contract has had
+// more than 1,000 transactions the list is necessarily full, so a full list means "assume
+// there is history behind it". It is a mirror of avacloud.ts's loop rather than a flag that
+// loop returns because that file is not this change's to edit — and it is the better home
+// for this, since only it can see the nextPageToken that survived the last page and settle
+// the question exactly. The approximation errs in both directions by a page run's worth of
+// failed transactions, which listContractTxHashes filters out: a truncated run containing
+// three reverted approvals hands back 997 and reads as complete, and a contract sitting at
+// exactly 1,000 successful transactions reads as truncated. Those cases cost a "recent
+// activity only" pill on a complete history or its absence for one more poll, against a
+// liability curve presented as whole while starting from the middle.
+const DATA_API_TX_CAP = 10 * 100;
+
+async function fetchEventsViaDataApi(events: PreparedEvent[]): Promise<EventFetch> {
   const hashes = await listContractTxHashes(CHAIN.id);
   const rpc = getRpcClient({ client, chain: CHAIN });
 
@@ -140,7 +167,7 @@ async function fetchEventsViaDataApi(events: PreparedEvent[]) {
       out.push(...(parsed as typeof out));
     }
   }
-  return out;
+  return { logs: out, partial: hashes.length >= DATA_API_TX_CAP };
 }
 
 /**
@@ -178,26 +205,48 @@ const RESUME_OVERLAP = WINDOW * 5n;
 const logKey = (log: ScannedLogs[number]) => `${log.transactionHash}:${log.logIndex}`;
 
 /**
+ * The heartbeat a running scan keeps: the moment it last finished a window. Mutable and
+ * shared with the in-flight entry below on purpose, so the liveness test reads the walk's
+ * own progress rather than a clock started before it. A walk abandoned as wedged keeps
+ * stamping the object it was given, which is by then nobody's, so it cannot revive itself
+ * by stamping its replacement's.
+ */
+type ScanProgress = { lastWindowAt: number };
+
+/**
  * Scans in progress, so a poll tick joins the running scan instead of starting a rival
- * one — recorded with the time each started, because joining is only safe while the scan
- * is still alive. thirdweb installs an AbortController only when `requestTimeoutMs` is
- * passed (node_modules/thirdweb/dist/esm/utils/fetch.js) and nothing here passes one, so a
- * single wedged socket inside the 500-window walk leaves the promise pending for ever.
- * Without the deadline below, every later tick would join that dead promise and the ledger
- * would never load again in this tab — before the in-flight guard existed a hung request
- * at least healed itself on the next tick, and that property has to survive the guard.
+ * one — carrying that heartbeat, because joining is only safe while the scan is still
+ * alive. thirdweb installs an AbortController only when `requestTimeoutMs` is passed
+ * (node_modules/thirdweb/dist/esm/utils/fetch.js) and nothing here passes one, so a single
+ * wedged socket inside the 500-window walk leaves the promise pending for ever. Without a
+ * liveness test, every later tick would join that dead promise and the ledger would never
+ * load again in this tab — before the in-flight guard existed a hung request at least
+ * healed itself on the next tick, and that property has to survive the guard.
  */
 const scansInFlight = new Map<
   string,
-  { startedAt: number; promise: Promise<EventFetch> }
+  { progress: ScanProgress; promise: Promise<EventFetch> }
 >();
 
 /**
- * Three ledger poll periods (lib/hooks.ts polls the ledger every 20s). A cold scan is 500
- * sequential windows and can legitimately take tens of seconds on a slow link, so the
- * deadline has to be generous; past it we assume the socket is wedged rather than slow.
+ * How long a scan may go without finishing a single window before a poll tick gives up on
+ * it and starts a fresh walk.
+ *
+ * Measured from the last completed window, not from the scan's start, and the difference is
+ * the whole point. A cold walk is up to MAX_SCAN_WINDOWS (500) windows, and
+ * getContractEvents opens every one of them with its own eth_blockNumber before it asks for
+ * logs at all (see node_modules/thirdweb/dist/esm/event/actions/get-events.js), so a cold
+ * scan is some 1,000 sequential round trips. At 150ms each — unremarkable on mobile data —
+ * that is two and a half minutes of entirely healthy scanning. A 60-second deadline counted
+ * from the start therefore declared a *working* scan dead somewhere around window 200 and
+ * started another walk, which the next tick would also abandon, and so on: the very RPC
+ * storm MAX_SCAN_WINDOWS exists to prevent, with no scan ever reaching the end and the
+ * ledger never arriving. Raising the number instead would only have moved the guess, since
+ * nothing bounds how slow a legitimate link is; a heartbeat distinguishes the two cases
+ * outright. A slow scan keeps stamping and every tick joins it; a socket wedged mid-window
+ * stamps nothing and is given up on one period later, which is where the self-healing lives.
  */
-const SCAN_DEADLINE_MS = 60_000;
+const SCAN_STALL_MS = 60_000;
 
 /** topic0 per event, which is exactly what makes two callers' event sets the same scan. */
 const scanKey = (events: PreparedEvent[]) => events.map((e) => e.hash).join(",");
@@ -207,14 +256,18 @@ function fetchEventsByScanning(events: PreparedEvent[]): Promise<EventFetch> {
 
   // useAsync's cleanup only suppresses setState; it cannot abort a loop that is already
   // running (lib/hooks.ts). So the guard has to live here, or a 20-second poll on a slow
-  // scan simply runs two of them, then three. Past the deadline we stop joining and start
-  // a fresh walk instead: a promise we can neither abort nor time out is indistinguishable
-  // from a dead one, and one duplicate scan costs far less than a ledger that never
-  // arrives.
+  // scan simply runs two of them, then three. We stop joining only once the running walk
+  // has gone SCAN_STALL_MS without finishing a window: a promise we can neither abort nor
+  // time out is indistinguishable from a dead one, and one duplicate scan costs far less
+  // than a ledger that never arrives — but a walk that is still landing windows is not that
+  // promise, and replacing it is how a slow page turns into an RPC storm.
   const running = scansInFlight.get(key);
-  if (running && Date.now() - running.startedAt < SCAN_DEADLINE_MS) return running.promise;
+  if (running && Date.now() - running.progress.lastWindowAt < SCAN_STALL_MS) {
+    return running.promise;
+  }
 
-  const entry = { startedAt: Date.now(), promise: scanWindows(key, events) };
+  const progress: ScanProgress = { lastWindowAt: Date.now() };
+  const entry = { progress, promise: scanWindows(key, events, progress) };
   scansInFlight.set(key, entry);
   // Clear the entry once it settles, but only while it is still the current one: a scan
   // abandoned as wedged must not evict the replacement that is by then doing the real
@@ -251,9 +304,16 @@ function warnTruncated(oldest: bigint) {
   );
 }
 
-async function scanWindows(key: string, events: PreparedEvent[]): Promise<EventFetch> {
+async function scanWindows(
+  key: string,
+  events: PreparedEvent[],
+  progress: ScanProgress
+): Promise<EventFetch> {
   const rpc = getRpcClient({ client, chain: CHAIN });
   const latest = await eth_blockNumber(rpc);
+  // First sign of life before the walk proper: the height came back, so the socket is
+  // answering and the poll ticks that arrive during the windows below should join us.
+  progress.lastWindowAt = Date.now();
 
   const floor = latest > MAX_LOOKBACK ? latest - MAX_LOOKBACK : 0n;
   const earliest = DEPLOY_BLOCK > floor ? DEPLOY_BLOCK : floor;
@@ -290,6 +350,9 @@ async function scanWindows(key: string, events: PreparedEvent[]): Promise<EventF
       fromBlock: from,
       toBlock: to,
     });
+    // Stamp every window, not every few: this is the only evidence a poll tick has that a
+    // walk 300 windows deep is slow rather than hung.
+    progress.lastWindowAt = Date.now();
     for (const log of batch) {
       // The overlap re-reads blocks already folded in, so the same log arrives twice.
       // Appending it twice would double-count issuedKES and redeemedKES in loadOrgLedger
@@ -341,8 +404,9 @@ export interface OrgLedger {
   /** True once the org has hit its cap and an approval failed to mint. */
   exhausted: boolean;
   /**
-   * True when this was folded from a truncated fallback scan rather than the full
-   * history. The totals below all accumulate from zero over whatever logs arrived, so a
+   * True when this was folded from a truncated history rather than the whole of it —
+   * either a clamped fallback scan or an indexed read that hit the Data API's page cap.
+   * The totals below all accumulate from zero over whatever logs arrived, so a
    * truncated scan does not shorten the liability curve, it moves it: the series starts
    * near zero outstanding and the business reads as owing almost nothing. Every screen
    * that draws `points` has to say the history is incomplete instead of presenting the
@@ -353,9 +417,10 @@ export interface OrgLedger {
 
 /**
  * Folds the org's event history into everything the org dashboards need: the liability
- * curve, the leaderboard, and a recent-activity feed. "History" is the whole of it on the
- * indexed path and only the last MAX_LOOKBACK blocks when the fallback scan truncated,
- * which is what the `partial` flag on the result exists to tell the caller.
+ * curve, the leaderboard, and a recent-activity feed. "History" is as much of it as
+ * fetchEvents could reach — the newest 1,000 contract transactions at most on the indexed
+ * path, the last MAX_LOOKBACK blocks when the fallback scan truncated — which is what the
+ * `partial` flag on the result exists to tell the caller.
  */
 export async function loadOrgLedger(orgId: bigint): Promise<OrgLedger> {
   const { logs, partial } = await fetchEvents([
@@ -486,9 +551,10 @@ export interface AdvocateHistoryEntry {
  * chain is the record; this just reads it back.
  *
  * `partial` is ignored here on purpose, unlike in loadOrgLedger: this is a list of
- * individual entries, already capped at the 30 newest, so a truncated scan costs a member
- * old rows off the bottom of a list that was never claiming to be complete. Nothing here
- * accumulates, so nothing here can be made wrong by a missing older log.
+ * individual entries, already capped at the 30 newest, so a truncated history — by either
+ * path — costs a member old rows off the bottom of a list that was never claiming to be
+ * complete. Nothing here accumulates, so nothing here can be made wrong by a missing
+ * older log.
  */
 export async function loadAdvocateHistory(
   advocate: string,
