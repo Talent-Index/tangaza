@@ -9,6 +9,25 @@ import { IS_MAINNET } from "@/lib/rpc";
 const FAUCET_URL = "https://core.app/tools/testnet-faucet/";
 const CHAIN_LABEL = IS_MAINNET ? "Avalanche" : "Fuji";
 
+/**
+ * The smallest top-up the in-app faucet will ever send, mirrored from lib/faucet.ts.
+ *
+ * That module is "server-only" and cannot be imported into a client component, so the
+ * drip size cannot be read directly. It is derived there as twice the funds-gate floor
+ * and FAUCET_DRIP_AVAX can raise it but, by construction, never lower it past the gate
+ * — which makes the expression below a floor rather than the exact figure a given
+ * deployment sends.
+ *
+ * Mirroring the floor is the safe direction, and that is the only reason it is
+ * acceptable to mirror at all. The single thing this number decides is whether the card
+ * is allowed to promise that a free top-up will unblock the reader. Understating the
+ * drip understates the promise: the card names the shortfall instead of reassuring,
+ * while the drip still lands and the gate's own polling still lifts the notice when it
+ * does. Overstating it is the failure this guards against, and no env var can produce
+ * it.
+ */
+const FAUCET_DRIP_FLOOR_WEI = MIN_ACTION_WEI * 2n;
+
 type AutoFaucet =
   | { state: "requesting" }
   | { state: "dripped"; amountAvax: string }
@@ -95,11 +114,11 @@ function useAutoFaucet(funds: FundsGateState): AutoFaucet {
  * dead button.
  *
  * First it tries to make the problem disappear: the in-app faucet drips a little AVAX
- * to the address automatically, and the card just narrates that. Only when no drip is
- * coming does it fall back to saying the three things that matter: how much is
- * needed, exactly which address to fund, and where the faucet is — then keeps
- * checking on its own so the moment AVAX lands, the notice disappears and the button
- * wakes up without a reload.
+ * to the address automatically, and the card just narrates that. When no drip is
+ * coming — or when a drip could not be enough for this particular screen — it falls
+ * back to saying the three things that matter: how much is needed, exactly which
+ * address to fund, and where the faucet is — then keeps checking on its own so the
+ * moment AVAX lands, the notice disappears and the button wakes up without a reload.
  *
  * The amount comes from the gate rather than from a constant, because the gate was
  * handed this screen's actual cost. An approval queue asks for more than a submission
@@ -112,10 +131,34 @@ export function FundsNotice({ funds }: { funds: FundsGateState }) {
 
   if (funds.loading || funds.ok) return null;
 
+  /**
+   * Is a free top-up even the answer for this reader?
+   *
+   * The faucet sends one fixed drip, once, sized against the submit floor. If this
+   * balance plus that drip still falls short of what the screen in front of them is
+   * about to reserve, there is no sequence of faucet events that unblocks them, and
+   * every sentence below that leans on the faucet becomes a false promise.
+   *
+   * That is the normal case on /org, which gates on minApproveWei(1) — more than twice
+   * the floor the drip is sized against. An approver holding nothing was shown "setting
+   * you up", or "today's top-ups from this internet connection are used up… try again
+   * in a few hours", waited, got a drip, and was still short, with the card still
+   * telling them the wait was the fix. So this suppresses both the reassurance card and
+   * the per-IP/global cap copy, and sends them straight to the real shortfall and how
+   * to cover it.
+   *
+   * It stays true for the reader the faucet does clear — a member on /submit, whose
+   * requirement is that same floor — which is why the cap copy is worth keeping rather
+   * than deleting: for them, waiting a few hours or moving to mobile data really does
+   * end with a working Send button.
+   */
+  const faucetCanClear = funds.totalWei + FAUCET_DRIP_FLOOR_WEI >= funds.requiredWei;
+
   // While the balance is still under the faucet's floor a drip is the whole story;
   // once it lands and the screen needs more than a drip, fall through to the card
   // that names the real number.
   if (
+    faucetCanClear &&
     funds.totalWei < MIN_ACTION_WEI &&
     (faucet.state === "requesting" || faucet.state === "dripped")
   ) {
@@ -174,14 +217,14 @@ export function FundsNotice({ funds }: { funds: FundsGateState }) {
         about to sign, and refunds whatever the transaction does not use. The fee
         itself is a small part of that, so most of this stays in your wallet for the
         next one.{" "}
-        {faucet.state === "later" ? (
+        {faucetCanClear && faucet.state === "later" ? (
           <>
             We top accounts up for free, but today&apos;s top-ups from this internet
             connection are used up — everyone signing in on the same WiFi shares that
             count. Try again in a few hours, or on mobile data, and it will go through.
             To send this now, {fundByHand}.
           </>
-        ) : faucet.state === "busy" ? (
+        ) : faucetCanClear && faucet.state === "busy" ? (
           <>
             We top accounts up for free, but the whole day&apos;s free top-ups are gone.
             That is across everyone, not just this connection, so switching networks
