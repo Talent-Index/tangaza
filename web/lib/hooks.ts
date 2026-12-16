@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useProfiles } from "thirdweb/react";
+import { useActiveAccount, useProfiles } from "thirdweb/react";
 import { ORG_ID } from "./chain";
 import { client, isConfigured } from "./client";
 import { advocateName } from "./format";
@@ -13,7 +13,7 @@ import {
   type OrgLedger,
 } from "./events";
 import { useChainTick } from "./live";
-import type { SigningAccount } from "./org-action";
+import { orgActionMessage, type OrgAuth, type SigningAccount } from "./org-action";
 import { OUTREACH_ACTIONS, signOutreachAction, type OutreachAuth } from "./outreach-action";
 import {
   getAdvocate,
@@ -175,15 +175,121 @@ export function useBusinessDetails(orgId: bigint = ORG_ID) {
 }
 
 /**
- * How long a signed owner credential is re-used before this hook signs again.
+ * How long a signed read credential is re-used before the hook signs again.
  *
  * The server throws out anything older than SIGNATURE_WINDOW_MS (5 minutes,
  * lib/verify.ts), so the credential has to be refreshed; three minutes leaves two
  * spare for a slow request and the drift of a laptop clock, and still means an
- * external owner wallet is asked to sign roughly once while the operator reads the
+ * external wallet is asked to sign roughly once while the operator reads the
  * queue rather than on every poll tick.
  */
-const OWNER_CREDENTIAL_REUSE_MS = 3 * 60 * 1000;
+const CREDENTIAL_REUSE_MS = 3 * 60 * 1000;
+
+/** The three fields every signed read puts in its query string. */
+interface SignedRead {
+  address: string;
+  ts: number;
+  signature: string;
+}
+
+/**
+ * The wordings a wallet uses when its owner dismissed the dialog, as against something
+ * breaking. Both mistakes have a price, so the pattern is deliberately specific: reading
+ * a broken signer as a refusal stops the page asking until it is reloaded, while reading
+ * a refusal as a breakage is the dialog-every-five-seconds loop below.
+ */
+const DECLINED_WORDING =
+  /user (rejected|denied|cancell?ed|closed)|rejected the request|request (was )?rejected|denied (the )?(message|signature|request)/i;
+
+function wasDeclined(err: unknown): boolean {
+  if (typeof err === "object" && err !== null) {
+    const code = (err as { code?: unknown }).code;
+    // EIP-1193's "user rejected request"; ethers' name for the same thing.
+    if (code === 4001 || code === "ACTION_REJECTED") return true;
+  }
+  return DECLINED_WORDING.test(err instanceof Error ? err.message : String(err));
+}
+
+interface CredentialCache<T extends SignedRead> {
+  /** The held signature, or one freshly signed — never two prompts for the same key. */
+  obtain(key: string, sign: () => Promise<T>): Promise<T>;
+  /** Drop what is held, so the next obtain signs again. */
+  forget(): void;
+}
+
+/**
+ * A wallet signature held across poll ticks.
+ *
+ * Two reads here are too personal to answer to a stranger — the platform's application
+ * queue (every applicant's email, address and budget) and a business's own submission
+ * queue (its members' names and what they wrote about each proof) — so both are proved
+ * with the same signed message an approver uses for writes. The awkward part is that
+ * both of them POLL, every five to ten seconds, and an extension wallet asks its owner
+ * about every single signature: signing per request would have an operator with /org
+ * open spending the afternoon dismissing dialogs. So one signature is minted and reused
+ * until it is nearly out of the server's window.
+ *
+ * Caching the *resolved* signature is not enough on its own, because both of the ways a
+ * signature fails to arrive repeat forever on a read that polls:
+ *
+ *   - While a wallet's dialog sits on screen unanswered there is nothing cached yet, so
+ *     the next tick opens a second dialog behind it and the tick after that a third,
+ *     until the owner is clicking through a stack of them. `inFlight` makes every tick
+ *     wait on the one prompt already asked, whoever asked it.
+ *   - A dismissed dialog is a decision, not a hiccup: re-asking gets the same answer and
+ *     puts the same dialog back five seconds later, which is indistinguishable from a
+ *     page that has broken. So a refusal is remembered against the account that gave it
+ *     and reported instead of re-asked. It is deliberately not time-limited — nothing
+ *     the page does afterwards counts as "ask me again", so the message says to reload.
+ *
+ * `key` is whatever the signed message is bound to, so a credential is never reused for
+ * something it would not verify against: the signer's address for the owner read, and
+ * address plus orgId for a queue read, whose message names the org.
+ */
+function createCredentialCache<T extends SignedRead>(declinedMessage: string): CredentialCache<T> {
+  let held: { key: string; auth: T } | null = null;
+  let inFlight: { key: string; promise: Promise<T> } | null = null;
+  let declinedKey: string | null = null;
+
+  return {
+    async obtain(key: string, sign: () => Promise<T>): Promise<T> {
+      if (declinedKey === key) throw new Error(declinedMessage);
+      if (held && held.key === key && Date.now() - held.auth.ts <= CREDENTIAL_REUSE_MS) {
+        return held.auth;
+      }
+      if (inFlight && inFlight.key === key) return inFlight.promise;
+
+      let mine: { key: string; promise: Promise<T> } | undefined;
+      const promise = sign()
+        .then((auth) => {
+          held = { key, auth };
+          return auth;
+        })
+        .catch((err: unknown) => {
+          if (wasDeclined(err)) declinedKey = key;
+          throw err;
+        })
+        .finally(() => {
+          // Only clear our own attempt. An account can change while a dialog is open,
+          // and clearing a newer entry would let the following tick open a second one.
+          if (inFlight === mine) inFlight = null;
+        });
+      mine = { key, promise };
+      inFlight = mine;
+      return promise;
+    },
+    forget() {
+      held = null;
+    },
+  };
+}
+
+/** One cache per mounted hook, built on first render and kept for the hook's life. */
+function useCredentialCache<T extends SignedRead>(declinedMessage: string): CredentialCache<T> {
+  const cache = useRef<CredentialCache<T> | null>(null);
+  if (!cache.current) cache.current = createCredentialCache<T>(declinedMessage);
+  return cache.current;
+}
 
 /**
  * The platform's queue of business applications, signed for by the owner's wallet.
@@ -198,29 +304,26 @@ const OWNER_CREDENTIAL_REUSE_MS = 3 * 60 * 1000;
  * never fires a request that can only be refused, and /admin keeps showing its sign-in
  * card instead of an error.
  *
- * The signature is cached across refetches. This hook polls, and `useAsync` also
- * refetches on every chain tick, so signing per request would have asked a browser
- * wallet to approve a message every ten seconds — an operator watching the queue would
- * have spent the afternoon dismissing prompts. A refusal from the server clears the
- * cache rather than re-sending a credential the server has already rejected, so a
- * second attempt signs fresh.
+ * The signature is cached across refetches — see createCredentialCache for why a hook
+ * that polls cannot simply sign per request, and for the two ways an unanswered prompt
+ * used to repeat itself every tick. A refusal from the server clears the cache rather
+ * than re-sending a credential the server has already rejected, so the next tick signs
+ * fresh; the usual cause is a credential that aged past the window while the laptop was
+ * asleep between two ticks.
  */
 export function useApplications(account?: SigningAccount) {
-  const credential = useRef<OutreachAuth | null>(null);
+  const credential = useCredentialCache<OutreachAuth>(
+    "You dismissed the signature that proves this wallet runs the platform, so the " +
+      "application queue stayed shut. Reload the page to be asked again."
+  );
   const address = account?.address;
 
   return useAsync<ApplicationSummary[]>(
     async () => {
       const signer = account!;
-      const cached = credential.current;
-      if (
-        !cached ||
-        cached.address !== signer.address ||
-        Date.now() - cached.ts > OWNER_CREDENTIAL_REUSE_MS
-      ) {
-        credential.current = await signOutreachAction(signer, OUTREACH_ACTIONS.read);
-      }
-      const auth = credential.current!;
+      const auth = await credential.obtain(signer.address, () =>
+        signOutreachAction(signer, OUTREACH_ACTIONS.read)
+      );
 
       // A GET carries the credential in the query string. It stays read-only and still
       // ages out inside the signature window, so a URL that leaks out of someone's
@@ -232,7 +335,10 @@ export function useApplications(account?: SigningAccount) {
       });
       const res = await fetch(`/api/applications?${query}`, { cache: "no-store" });
       if (!res.ok) {
-        credential.current = null;
+        // Only an authorisation refusal is about the credential. Clearing it on, say, a
+        // 500 from the applications store would mint a replacement signature every ten
+        // seconds for a problem no signature can fix.
+        if (res.status === 401 || res.status === 403) credential.forget();
         // The route explains a refusal — an account that is not the owner is told to
         // add itself to OUTREACH_ADMINS, which is far more use to the operator than a
         // bare status code.
@@ -631,26 +737,115 @@ export function useOnChainHistory(address?: string, orgId: bigint = ORG_ID) {
   );
 }
 
-/** The off-chain queue. Separate from chain state on purpose. */
+/**
+ * The action name the server rebuilds for a queue read (QUEUE_READ_ACTION,
+ * lib/verify.ts). Spelled out again rather than imported because lib/verify.ts is
+ * "server-only" and lib/org-action.ts lists writes, not reads. Byte-identical or the
+ * two sides sign and verify different texts, and a perfectly good signature comes back
+ * as "Signature does not match that account".
+ */
+const QUEUE_READ_ACTION = "queue.read";
+
+async function signQueueRead(signer: SigningAccount, orgId: string): Promise<OrgAuth> {
+  const ts = Date.now();
+  const address = signer.address;
+  const signature = await signer.signMessage({
+    message: orgActionMessage({ orgId, address, action: QUEUE_READ_ACTION, ts }),
+  });
+  return { address, ts, signature };
+}
+
+/**
+ * The off-chain queue. Separate from chain state on purpose.
+ *
+ * An org-scoped read is answered with its members' names, their notes and any rejection
+ * reason only to that business's registered approver, who proves it with the same signed
+ * action message they use for every other approver write (app/api/activities/route.ts).
+ * Without a signature the route still answers — the queue's shape with the personal
+ * columns removed — so the front desk would be shown a list of anonymous rows with no
+ * name and no description of what happened, which is the one screen this product exists
+ * to serve. Hence the signature, from the connected account, cached so that a read
+ * polled every five seconds asks the wallet roughly once (createCredentialCache).
+ *
+ * An advocate-scoped read sends none of this: it is the member's own home screen, the
+ * route strips nothing from it, and there is no advocate read action to sign.
+ */
 export function usePendingActivities(filter: {
   orgId?: string;
   advocate?: string;
   status?: PendingStatus;
 }) {
+  const account = useActiveAccount();
+  const credential = useCredentialCache<OrgAuth>(
+    "You dismissed the signature that proves you check proof for this business, so its " +
+      "queue is showing without members' names and notes. Reload the page to be asked again."
+  );
+  const lastGood = useRef<{ qs: string; activities: PendingActivity[] } | null>(null);
+
   const params = new URLSearchParams();
   if (filter.orgId) params.set("orgId", filter.orgId);
   if (filter.advocate) params.set("advocate", filter.advocate);
   if (filter.status) params.set("status", filter.status);
   const qs = params.toString();
 
+  const orgId = filter.orgId;
+  const signer = orgId && account ? account : undefined;
+  // The signed message names the org as well as the signer, so a credential minted for
+  // one org would not verify against another's read.
+  const key = `${account?.address ?? ""}|${orgId ?? ""}`;
+
   return useAsync<PendingActivity[]>(
     async () => {
-      const res = await fetch(`/api/activities?${qs}`, { cache: "no-store" });
-      if (!res.ok) throw new Error(`Queue unavailable (${res.status})`);
+      const query = new URLSearchParams(qs);
+      if (signer) {
+        try {
+          const auth = await credential.obtain(key, () => signQueueRead(signer, orgId!));
+          query.set("address", auth.address);
+          query.set("ts", String(auth.ts));
+          query.set("signature", auth.signature);
+        } catch {
+          // Dismissed, or a wallet that cannot sign at all. The cache has remembered it,
+          // so this is asked once and not once per tick, and the unsigned read below
+          // still returns the rows — minus the names and notes, which is exactly what a
+          // caller who will not say who they are is entitled to. A blunt queue someone
+          // can still approve from beats an error page where the queue used to be.
+        }
+      }
+
+      const res = await fetch(`/api/activities?${query}`, { cache: "no-store" });
+
+      /**
+       * 503 on a read that presented a signature is the route saying it could not reach
+       * Avalanche to check it — not that it is wrong. So the credential is kept: minting
+       * a replacement is what would turn a flapping public RPC into a wallet dialog
+       * every five seconds.
+       * The rows from the last good tick stand, because a blip on one tick should not
+       * blank a queue somebody is working through, and because the stripped rows the
+       * route deliberately withholds here would have read as every member losing their
+       * name at once. Only a first load, with nothing to stand on, reports it — there
+       * the alternative is a spinner that never resolves.
+       */
+      if (res.status === 503 && query.has("signature")) {
+        const held = lastGood.current;
+        if (held && held.qs === qs) return held.activities;
+        const reason = ((await res.json().catch(() => null)) as { error?: string } | null)?.error;
+        throw new Error(reason ?? "Could not check who you are just now — retrying");
+      }
+
+      if (!res.ok) {
+        // A credential the server refuses is not sent again; the next tick signs a fresh
+        // one. Usually it had simply aged past the five-minute window while the tab was
+        // in the background and the poll was paused.
+        if (res.status === 401) credential.forget();
+        const reason = ((await res.json().catch(() => null)) as { error?: string } | null)?.error;
+        throw new Error(reason ?? `Queue unavailable (${res.status})`);
+      }
+
       const json = (await res.json()) as { activities: PendingActivity[] };
+      lastGood.current = { qs, activities: json.activities };
       return json.activities;
     },
-    [qs],
+    [qs, key],
     true,
     POLL_QUEUE
   );
