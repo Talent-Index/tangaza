@@ -69,6 +69,29 @@ function roughly(ms: number): string {
 export type VerifyResult = { ok: true } | { ok: false; reason: string };
 
 /**
+ * Whether a signed-at timestamp is usable at all, as distinct from merely stale.
+ *
+ * This has to be answerable *before* the canonical message is built, not only inside
+ * verifySignedText. Every message builder embeds `new Date(ts).toISOString()`
+ * (lib/org-action.ts, lib/advocate-action.ts, lib/outreach-action.ts, lib/pledge.ts),
+ * and every caller passes the finished message as an *argument* to the verifier — so a
+ * request that simply left `ts` out, where `Number(undefined)` is NaN, threw
+ * `RangeError: Invalid time value` while the argument list was still being assembled.
+ * The guard inside verifySignedText never ran, and a plain unauthenticated request was
+ * answered with HTTP 500 instead of 401: an error that reads as "the server is broken"
+ * rather than "sign this", and that pages whoever is watching production.
+ *
+ * Zero and negative are missing timestamps that survived a Number() cast — Number(null)
+ * is 0 — rather than signatures from 1970, which is why they are refused here instead
+ * of reaching the skew message and being reported as a clock decades behind ours.
+ */
+export const SIGNED_AT_REQUIRED = "Signed-at timestamp is required";
+
+export function isUsableSignedAt(ts: number): boolean {
+  return Number.isFinite(ts) && ts > 0;
+}
+
+/**
  * Reads a receipt, giving the node a moment to catch up.
  *
  * The hash we are handed came from the bundler's view of the chain. This reads the
@@ -77,7 +100,7 @@ export type VerifyResult = { ok: true } | { ok: false; reason: string };
  * on transactions that genuinely landed, and the cost of that is the worst kind of
  * wrong: the advocate's submission *is* on-chain, and the app tells them it isn't.
  *
- * So retry across a couple of Fuji blocks before believing the answer. Deliberately
+ * So retry across a couple of C-Chain blocks before believing the answer. Deliberately
  * short — this runs inside a serverless request, and a hash that was never real
  * should still fail quickly rather than burn the whole function budget.
  */
@@ -107,12 +130,9 @@ export async function verifySignedText(p: {
   ts: number;
 }): Promise<VerifyResult> {
   if (!p.signature) return { ok: false, reason: "Signature is required" };
-  // A zero or negative timestamp is a missing one that survived a Number() cast, not a
-  // signature from 1970 — say so, rather than telling the caller their clock is decades
-  // behind ours, which is what the skew message below would otherwise conclude.
-  if (!Number.isFinite(p.ts) || p.ts <= 0) {
-    return { ok: false, reason: "Signed-at timestamp is required" };
-  }
+  // Kept for anyone who calls this directly with a message they built themselves; the
+  // gates below check it earlier, before the message exists. See isUsableSignedAt.
+  if (!isUsableSignedAt(p.ts)) return { ok: false, reason: SIGNED_AT_REQUIRED };
   const ageMs = Date.now() - p.ts;
   const fromTheFuture = ageMs < -FUTURE_SKEW_MS;
   if (ageMs > SIGNATURE_WINDOW_MS || fromTheFuture) {
@@ -195,6 +215,20 @@ async function onChainApprover(orgId: string): Promise<string | null> {
 }
 
 /**
+ * Proving approver-ship in order to *read* an org's own queue, rather than to write.
+ *
+ * ORG_ACTIONS (lib/org-action.ts) lists writes only, because until GET /api/activities
+ * had to tell a business apart from a stranger no read had anything to prove. The
+ * browser signs from that isomorphic list and the server rebuilds the same text, so the
+ * two halves of this one action live in two files: the string below is the server's,
+ * and `ORG_ACTIONS.queueRead` carrying the identical string is the browser's. Keeping
+ * them equal is the whole contract — a mismatch shows up as "signature does not match
+ * that account" on a signature that is perfectly good.
+ */
+export const QUEUE_READ_ACTION = "queue.read";
+export type QueueReadAction = typeof QUEUE_READ_ACTION;
+
+/**
  * Authorises an off-chain business mutation: the caller must sign the canonical
  * action message AND be the org's registered approver.
  *
@@ -202,15 +236,20 @@ async function onChainApprover(orgId: string): Promise<string | null> {
  * the whole of their authorisation. Mirrors the pledge check: rebuild the exact text
  * the browser signed (see lib/org-action.ts), verify it ERC-1271/6492-aware, then
  * confirm the signer is the org's on-chain approver.
+ *
+ * Also used by the one read that needs the same proof, hence QueueReadAction in the
+ * action type: an org's submission queue carries personal detail about its members,
+ * and "is this caller the approver" is exactly the question that read asks too.
  */
 export async function requireApprover(p: {
   orgId: string;
   address: string;
-  action: OrgAction;
+  action: OrgAction | QueueReadAction;
   ts: number;
   signature: string;
 }): Promise<VerifyResult> {
   if (!p.address) return { ok: false, reason: "address is required" };
+  if (!isUsableSignedAt(p.ts)) return { ok: false, reason: SIGNED_AT_REQUIRED };
 
   const signed = await verifySignedText({
     address: p.address,
@@ -270,6 +309,7 @@ export async function requireOwner(p: {
   detail?: string;
 }): Promise<VerifyResult> {
   if (!p.address) return { ok: false, reason: "address is required" };
+  if (!isUsableSignedAt(p.ts)) return { ok: false, reason: SIGNED_AT_REQUIRED };
 
   const signed = await verifySignedText({
     address: p.address,
