@@ -28,6 +28,26 @@ export const dynamic = "force-dynamic";
 const VALID_STATUSES: PendingStatus[] = ["pending", "approved", "rejected"];
 
 /**
+ * The largest org id Postgres can be asked about.
+ *
+ * `submissions.org_id` is a `bigint` — signed 64-bit — and the queue read casts the
+ * query-string value to that type inside the statement. Anything above this is not a
+ * row that does not exist, it is an out-of-range error raised by the cast.
+ */
+const PG_BIGINT_MAX = 9_223_372_036_854_775_807n;
+
+/**
+ * The prefix verifySignedText puts on a failure it could not get an answer to, as
+ * distinct from an answer of "no" (lib/verify.ts: the catch around `verifyMessage`
+ * returns `Could not verify signature: <detail>`, a mismatch returns "Signature does
+ * not match that account"). Matched as a literal because that module builds the string
+ * inline and exports no constant for it; if it is ever reworded this read goes straight
+ * back to answering 401 to an approver whose only problem was a flapping public RPC, so
+ * the two have to move together.
+ */
+const RPC_UNREACHABLE_PREFIX = "Could not verify signature:";
+
+/**
  * A queue row with the member's identity and the business's private reason removed.
  *
  * Named columns rather than a pick list of the survivors on purpose: a column added to
@@ -83,9 +103,15 @@ export async function GET(req: NextRequest) {
   // orgId goes to Postgres as `${orgId}::bigint` (lib/store.ts listActivities), so a
   // non-numeric one is not an empty result — it is a cast error inside the query, which
   // surfaces as HTTP 500 on a request that is merely malformed. Validated here for the
-  // same reason the advocate address is, and before any row is read.
-  if (orgId && !/^\d+$/.test(orgId)) {
-    return NextResponse.json({ error: "orgId must be a number" }, { status: 400 });
+  // same reason the advocate address is, and before any row is read. Digits alone are
+  // not enough to stop that 500: ?orgId=99999999999999999999 is twenty of them and
+  // overflows the bigint it is cast to, which fails in exactly the same place. The digit
+  // bound comes first so BigInt() is never handed a number long enough to be slow.
+  if (orgId && (!/^\d{1,19}$/.test(orgId) || BigInt(orgId) > PG_BIGINT_MAX)) {
+    return NextResponse.json(
+      { error: "orgId must be a whole number no larger than 9223372036854775807" },
+      { status: 400 }
+    );
   }
 
   const activities = await listActivities({
@@ -111,8 +137,11 @@ export async function GET(req: NextRequest) {
    * registered approver, who signs for them the same way they sign every off-chain write
    * (lib/verify.ts requireApprover, with the signature in the query string because this
    * is a GET; it ages out inside the signature window, so a leaked URL stops working).
-   * The documented public read in public/agents.md keeps working either way rather than
-   * turning into a 401 for every third-party agent that already uses it.
+   * The browser half is lib/hooks.ts usePendingActivities, which signs once and reuses
+   * the signature across poll ticks — without it, /org shows the front desk a queue of
+   * anonymous rows with nothing written on them. The documented public read in
+   * public/agents.md keeps working either way rather than turning into a 401 for every
+   * third-party agent that already uses it.
    *
    * `proofUrl` and `proofSalt` stay in the open projection deliberately. The org page
    * recomputes the on-chain proof hash from exactly those two before it sends
@@ -145,9 +174,42 @@ export async function GET(req: NextRequest) {
     ts: Number(params.get("ts")),
     signature,
   });
-  // A signature was offered and is not good: say so instead of quietly answering with
-  // the stripped rows, which would look to the org like its members had lost their names.
+  /**
+   * A signature was offered and did not get us to "yes" — which is two different answers.
+   *
+   * requireApprover has to reach the public Avalanche RPC to decide: an ERC-1271
+   * verifyMessage against the advocate's smart account, then getOrg for the registered
+   * approver. This read is polled every few seconds by every open org tab, so across an
+   * afternoon it will meet a rate-limited or flapping node, and that is not the caller
+   * doing anything wrong.
+   *
+   * Neither of the other two answers fits it. Falling back to the stripped rows would
+   * tell the front desk that every member had lost their name at once, and 401 would
+   * tell the business's own approver that they are not the approver — and would have the
+   * browser throw away a perfectly good signature and go back to the wallet for another.
+   * So an unreachable chain is 503: no rows at all, and the client keeps both its
+   * signature and the rows it last loaded until a later tick succeeds (lib/hooks.ts).
+   *
+   * The getOrg half cannot be told apart this way yet — onChainApprover swallows a
+   * transport failure and returns null, which arrives here as "No such business" and is
+   * answered 401. That costs one needless re-signature, not a stripped queue.
+   *
+   * The 503 says what happened in its own words instead of forwarding the verifier's:
+   * that detail is a viem transport string, which carries the endpoint it called, and
+   * AVALANCHE_RPC_URL may be a keyed provider URL kept server-side on purpose
+   * (lib/rpc.ts). Nothing a caller can act on is lost — the answer is to try again.
+   */
   if (!ok.ok) {
+    if (ok.reason.startsWith(RPC_UNREACHABLE_PREFIX)) {
+      return NextResponse.json(
+        {
+          error:
+            "Could not reach Avalanche to check who you are — nothing is wrong with " +
+            "your signature, so try again in a moment.",
+        },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: ok.reason }, { status: 401 });
   }
 
