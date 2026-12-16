@@ -4,8 +4,13 @@ import { settleApprovedCashReward } from "@/lib/payments/hooks";
 import { createActivity, decideActivity, getActivity, listActivities } from "@/lib/store";
 import { isProofSalt } from "@/lib/proof";
 import { ORG_ACTIONS } from "@/lib/org-action";
-import { requireApprover, verifyApprovalReceipt, verifySubmissionReceipt } from "@/lib/verify";
-import type { PendingStatus } from "@/lib/types";
+import {
+  QUEUE_READ_ACTION,
+  requireApprover,
+  verifyApprovalReceipt,
+  verifySubmissionReceipt,
+} from "@/lib/verify";
+import type { PendingActivity, PendingStatus } from "@/lib/types";
 
 /**
  * The bridge between "customer submits" and "org approves on-chain".
@@ -21,6 +26,26 @@ import type { PendingStatus } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 const VALID_STATUSES: PendingStatus[] = ["pending", "approved", "rejected"];
+
+/**
+ * A queue row with the member's identity and the business's private reason removed.
+ *
+ * Named columns rather than a pick list of the survivors on purpose: a column added to
+ * submissions later is far more likely to be another operational field than another piece
+ * of personal detail, and a projection that drops unknown fields silently would hide it
+ * from the org screens instead of from strangers. See the note in GET for what each of
+ * these is and why it is not everybody's.
+ */
+function withoutPersonalDetail(a: PendingActivity): PendingActivity {
+  const {
+    advocateLabel: _label,
+    advocateCurrentName: _name,
+    note: _note,
+    rejectionReason: _reason,
+    ...rest
+  } = a;
+  return rest;
+}
 
 export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
@@ -38,12 +63,11 @@ export async function GET(req: NextRequest) {
    *
    * listActivities turns every missing filter into "no restriction" (the where clause is
    * `orgId is null or s.org_id = orgId`, lib/store.ts), so a GET with neither orgId nor
-   * advocate returned every submission every business has ever received: the proof photo
-   * URLs, the member's resolved display name, and the note — which for the December
-   * referral engagements is the referred friend's name, because that is literally what
-   * the submit form asks for. None of that is public and there is no session here to
-   * narrow it by, so the caller has to name the scope. Both real callers already do: the
-   * org page passes orgId, the member's own history passes advocate.
+   * advocate answered with every submission every business has ever received, in one
+   * request. Naming a scope is not on its own a privacy control — there are three live
+   * orgs, so a loop over orgId=1,2,3 asks the same question in three requests — but it
+   * is what makes the personal-detail rule below expressible at all: the rule differs
+   * per scope, and a read with no scope has no rule to apply.
    */
   const orgId = params.get("orgId") ?? undefined;
   const advocate = params.get("advocate") ?? undefined;
@@ -56,12 +80,76 @@ export async function GET(req: NextRequest) {
   if (advocate && !isAddress(advocate)) {
     return NextResponse.json({ error: "advocate must be an address" }, { status: 400 });
   }
+  // orgId goes to Postgres as `${orgId}::bigint` (lib/store.ts listActivities), so a
+  // non-numeric one is not an empty result — it is a cast error inside the query, which
+  // surfaces as HTTP 500 on a request that is merely malformed. Validated here for the
+  // same reason the advocate address is, and before any row is read.
+  if (orgId && !/^\d+$/.test(orgId)) {
+    return NextResponse.json({ error: "orgId must be a number" }, { status: 400 });
+  }
 
   const activities = await listActivities({
     orgId,
     advocate,
     status: status as PendingStatus | undefined,
   });
+
+  /**
+   * Who may see the personal detail in these rows.
+   *
+   * A queue row carries more than "somebody did something": `advocateCurrentName` is the
+   * member's real name, resolved across every business by the lateral join in
+   * listActivities; `note` is what the member typed to tell the approver what happened,
+   * which for the December referral engagements is the referred friend's name, because
+   * that is what the submit form asks for; and `rejectionReason` is a business's private
+   * reason for turning someone down. Published as a bulk list, that is a different
+   * product from the one these people signed up to.
+   *
+   * So an org-scoped read answers with the queue's shape to anyone — ids, who (the
+   * address, which the chain publishes anyway), what type, what weight, what status,
+   * when, and the transactions — and with the personal columns only to the org's
+   * registered approver, who signs for them the same way they sign every off-chain write
+   * (lib/verify.ts requireApprover, with the signature in the query string because this
+   * is a GET; it ages out inside the signature window, so a leaked URL stops working).
+   * The documented public read in public/agents.md keeps working either way rather than
+   * turning into a 401 for every third-party agent that already uses it.
+   *
+   * `proofUrl` and `proofSalt` stay in the open projection deliberately. The org page
+   * recomputes the on-chain proof hash from exactly those two before it sends
+   * approveActivityBatch (app/org/page.tsx, lib/proof.ts), so withholding them would not
+   * hide a photo — it would make an approver spend real AVAX on a transaction whose log
+   * can never match the stored row, leaving the submission stuck pending for ever. The
+   * URL points at a public Cloudinary asset of a post the member chose to publish; the
+   * name, the note and the rejection reason are the parts that are nobody else's.
+   *
+   * An advocate-scoped read is not narrowed this way: it is what a member's own home
+   * screen reads, it is the only place they ever see why they were turned down, and the
+   * signature that would scope it properly has no advocate read action to sign (ORG and
+   * ADVOCATE actions are both write-only lists today). So anyone who takes an address off
+   * the public leaderboard can still read that one member's history. That is a real hole
+   * and it is named here rather than papered over.
+   */
+  if (!orgId) {
+    return NextResponse.json({ activities });
+  }
+
+  const signature = params.get("signature");
+  if (!signature) {
+    return NextResponse.json({ activities: activities.map(withoutPersonalDetail) });
+  }
+
+  const ok = await requireApprover({
+    orgId,
+    address: params.get("address") ?? "",
+    action: QUEUE_READ_ACTION,
+    ts: Number(params.get("ts")),
+    signature,
+  });
+  // A signature was offered and is not good: say so instead of quietly answering with
+  // the stripped rows, which would look to the org like its members had lost their names.
+  if (!ok.ok) {
+    return NextResponse.json({ error: ok.reason }, { status: 401 });
+  }
 
   return NextResponse.json({ activities });
 }
@@ -232,6 +320,11 @@ export async function PATCH(req: NextRequest) {
      * were turned down. So the approver signs a rejection the same way they sign every
      * other off-chain business write — campaigns, tiers, rewards — and against the org
      * the row actually belongs to, not one the caller names.
+     *
+     * `Number(auth?.ts)` on a body that carries no timestamp is NaN, which requireApprover
+     * refuses before it builds the canonical message — the message embeds that timestamp
+     * as a date, so building it first threw on the invalid value and turned an unsigned
+     * request into HTTP 500 instead of the 401 it is.
      */
     const ok = await requireApprover({
       orgId: pending.orgId,
@@ -261,8 +354,9 @@ export async function PATCH(req: NextRequest) {
      * submission approved and move the leaderboard. No session is needed to close
      * that: the contract already refuses approvals from anyone but the org's
      * registered approver, so an ActivityApproved log in this receipt *is* the
-     * authorisation proof. An `auth` signature is accepted here if the caller sends one
-     * — the org page signs every other write — but the receipt is what authorises this.
+     * authorisation proof. An `auth` block is ignored on this branch — the org page
+     * sends one with every other write, and nothing here reads it — because the receipt
+     * already proves everything a signature could, and more.
      *
      * The proof hash is recomputed from the row we stored, salt included, not from
      * anything the caller sent, or the check proves nothing. The salt is what makes it
