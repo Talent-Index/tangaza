@@ -2,10 +2,12 @@ import "server-only";
 import {
   createPublicClient,
   createWalletClient,
+  formatEther,
   http,
   parseEther,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { MIN_ACTION_WEI } from "./gas";
 import { VIEM_CHAIN } from "./viem-chain";
 import { IS_MAINNET, RPC_URL } from "./rpc";
 import { isDbConfigured, sql } from "./db";
@@ -24,8 +26,9 @@ import { isDbConfigured, sql } from "./db";
  *
  * On MAINNET every drip is real money, so two extra locks: FAUCET_ALLOW_MAINNET=1
  * must be set explicitly (a Fuji env accidentally pointed at mainnet stays off), and
- * the default daily caps drop (2 per IP, 50 global — the env vars still override).
- * Worst case at the defaults is 50 × 0.005 = 0.25 AVAX/day.
+ * the default daily caps drop (25 per IP, 50 global — the env vars still override).
+ * Worst case at the defaults is 50 × 0.01125 ≈ 0.56 AVAX/day, and the global cap is
+ * what bounds it: one IP cannot spend more than half a day's budget.
  *
  * FAUCET_PRIVATE_KEY is its own key with its own small balance — never the deployer,
  * never the org. Unset means the faucet is off and the UI falls back to manual
@@ -33,18 +36,59 @@ import { isDbConfigured, sql } from "./db";
  * self-serve.
  */
 
-/** Mirrored from lib/funds.ts (MIN_ACTION_WEI) — that module is client-only. */
-const GATE_WEI = 1_000_000_000_000_000n;
+/**
+ * The same floor the funds gate uses. This used to be copied here as a literal
+ * because lib/funds.ts is a client module and cannot be imported from a "server-only"
+ * file; lib/gas.ts was split out as plain constants with no directive and no client
+ * imports precisely so both sides can read one number. A copy is how the faucet came
+ * to measure need against 0.001 AVAX long after the gate stopped meaning that.
+ */
+const GATE_WEI = MIN_ACTION_WEI;
 
-/** How much each new wallet receives. The gate needs 0.001, so 0.005 is 5× headroom. */
-const DRIP_AVAX = process.env.FAUCET_DRIP_AVAX ?? "0.005";
+/**
+ * How much each new wallet receives.
+ *
+ * An address is funded once ever, so the drip is not "enough to get started" — it is
+ * the entire gas budget the member has until somebody tops them up by hand. Twice the
+ * gate is the smallest amount that survives being spent: a submission burns a
+ * fraction of what it reserves, so after the first one the balance is still above the
+ * gate and the second submission goes through, which matters because an ambassador
+ * who refers two friends in a week is the normal case and not the exception.
+ *
+ * FAUCET_DRIP_AVAX can raise this but not lower it past the gate. A drip that lands
+ * below the gate is worse than no drip at all: the address is marked funded forever,
+ * the faucet refuses to look at it again, and the member is left holding AVAX they
+ * cannot spend while the UI tells them to go buy more.
+ */
+const DRIP_WEI = (() => {
+  const floor = GATE_WEI * 2n;
+  const configured = process.env.FAUCET_DRIP_AVAX;
+  if (!configured) return floor;
+  try {
+    const asked = parseEther(configured);
+    return asked > floor ? asked : floor;
+  } catch {
+    // A typo in the env var must not take the module down on import and with it every
+    // route that touches the faucet — drip the floor and say so in the logs.
+    console.warn(
+      `[ubu-tangaza] FAUCET_DRIP_AVAX is not a number ("${configured}") — using the default drip`
+    );
+    return floor;
+  }
+})();
+
+const DRIP_AVAX = formatEther(DRIP_WEI);
 
 /**
  * Sends per source IP per 24h. Households share IPs; sybils share them harder — but
  * so does everyone on one event WiFi, which is exactly when mass onboarding happens.
- * The default suits quiet days; set FAUCET_IP_DAILY_LIMIT high for an event.
+ * The old default of 2 on mainnet meant the third member signed up at a gym's front
+ * desk hit a dead Send button and an instruction to buy AVAX on an exchange, so the
+ * default is now high enough to onboard a room and the global cap below is what keeps
+ * the day's spend bounded. Set FAUCET_IP_DAILY_LIMIT lower if one address starts
+ * farming it.
  */
-const IP_DAILY_LIMIT = Number(process.env.FAUCET_IP_DAILY_LIMIT) || (IS_MAINNET ? 2 : 3);
+const IP_DAILY_LIMIT = Number(process.env.FAUCET_IP_DAILY_LIMIT) || (IS_MAINNET ? 25 : 50);
 
 /** Sends across everyone per 24h — the "wake up to an empty faucet" backstop. */
 const GLOBAL_DAILY_LIMIT =
@@ -79,7 +123,7 @@ export async function dripTo(rawAddress: string, ip: string): Promise<DripResult
   if (!account || !walletClient || !isDbConfigured) return { ok: false, reason: "unavailable" };
 
   const address = rawAddress.toLowerCase();
-  const dripWei = parseEther(DRIP_AVAX);
+  const dripWei = DRIP_WEI;
 
   // Cheap refusals first: the daily caps, then the chain reads.
   const [{ global_count, ip_count }] = (await sql`
