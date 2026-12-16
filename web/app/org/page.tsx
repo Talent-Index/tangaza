@@ -20,7 +20,9 @@ import {
 
 import { FundsNotice } from "@/components/FundsGate";
 import { ProofPreview } from "@/components/ProofPreview";
-import { useFundsGate } from "@/lib/funds";
+import { formatAvax, useFundsGate, type FundsGate as FundsGateState } from "@/lib/funds";
+import { approveGasFor, avaxLabel, minApproveWei } from "@/lib/gas";
+import { ORG_ACTIONS, signOrgAction } from "@/lib/org-action";
 import { proofHashOf } from "@/lib/proof";
 import { awaitAccountDeployed, awaitApprovalOnChain, findApprovalOnChain } from "@/lib/recover-submission";
 import { useTwoPhaseSend } from "@/lib/send-two-phase";
@@ -45,6 +47,14 @@ type ApproveResult = { ok: true; txHash: string } | { ok: false; error: string }
 
 const whoOf = (item: PendingActivity) =>
   item.advocateCurrentName ?? item.advocateLabel ?? advocateName(item.advocate);
+
+/**
+ * How many batch entries one row's approval sends — the reasoning for repeating the
+ * entry is in approve(). The row needs this before it sends as well as while it
+ * sends, because it is what the gas limit and the approver's balance requirement are
+ * both sized from, and the figure has to be the same in the warning and in the call.
+ */
+const entriesFor = (item: PendingActivity) => Math.max(1, Math.min(item.weight || 1, 20));
 
 /**
  * How long a submission has been sitting in the queue. Past two days it turns amber:
@@ -88,9 +98,13 @@ function Approvals() {
   // The queue is polled once, in the Shell, and shared with the nav badge.
   const pending = useOrgPendingQueue();
   const [receipts, setReceipts] = useState<Record<string, string>>({});
-  // Approving carries the same 0.005 AVAX requirement as submitting — it is also
-  // what pays the (near-zero) gas on each approval the org signs.
-  const funds = useFundsGate();
+  // An approval costs more gas than a submission, and more again the heavier the
+  // engagement, so the page can only gate on the cheapest thing it offers: approving
+  // a weight-1 row. Gating on the submit floor instead — which is what this screen did
+  // until the queue stopped clearing — let the button go live on a balance that the
+  // chain then refused to accept the approval against. Each row re-checks its own
+  // requirement before it sends, because a weight-20 approval needs twelve times this.
+  const funds = useFundsGate(minApproveWei(1));
   // So a submission that came through a campaign says which one, right in the queue —
   // the approver shouldn't have to guess which push produced which proof.
   const campaigns = useCampaigns(access.orgId);
@@ -273,6 +287,7 @@ function Approvals() {
                 campaignTitle={item.campaignId ? campaignTitles.get(item.campaignId) : undefined}
                 cashReward={Boolean(item.campaignId && cashCampaigns.has(item.campaignId))}
                 canApprove={canApprove}
+                funds={funds}
                 selectable={isApprover && items.length > 1}
                 selected={selected.has(item.id)}
                 onToggle={() => toggle(item.id)}
@@ -398,6 +413,7 @@ function ApprovalRow({
   campaignTitle,
   cashReward,
   canApprove,
+  funds,
   selectable,
   selected,
   onToggle,
@@ -412,6 +428,8 @@ function ApprovalRow({
   campaignTitle?: string;
   cashReward?: boolean;
   canApprove: boolean;
+  /** Read live, so the row can say what THIS approval needs rather than the page floor. */
+  funds: FundsGateState;
   selectable: boolean;
   selected: boolean;
   onToggle: () => void;
@@ -452,8 +470,13 @@ function ApprovalRow({
     };
 
     try {
-      // The proof itself stays off-chain; only its fingerprint is recorded.
-      const proofHash = proofHashOf(item.proofUrl);
+      // The proof itself stays off-chain; only its fingerprint is recorded. The salt is
+      // what makes that fingerprint identify this submission: a referral carries no proof
+      // URL at all, so without it every referral by one ambassador hashed to the same
+      // value, the recovery check below matched their first approval, and the second
+      // approval sent no transaction while reporting the first one's hash as its own.
+      // Rows written before the salt column existed have none and still hash as they did.
+      const proofHash = proofHashOf(item.proofUrl, item.proofSalt);
       const onChain = { orgId: BigInt(item.orgId), advocate: item.advocate, proofHash };
 
       async function finish(txHash: string): Promise<ApproveResult> {
@@ -489,7 +512,23 @@ function ApprovalRow({
        * records it, it does not enforce uniqueness. Crossing the 20-activity milestone
        * mid-batch mints the credit as normal.
        */
-      const count = Math.max(1, Math.min(item.weight || 1, 20));
+      const count = entriesFor(item);
+
+      /**
+       * The chain reserves `gasLimit × maxFeePerGas` out of the approver's balance before
+       * it will even accept the transaction, so an over-generous limit is not free on
+       * mainnet the way it was on Fuji — it is a balance the front desk has to hold. Check
+       * it here, against this row's own entry count, so the answer is a figure the
+       * approver can act on instead of the node's "insufficient funds for gas * price".
+       */
+      const needWei = minApproveWei(count);
+      if (!funds.loading && funds.totalWei < needWei) {
+        return fail(
+          `Approving this one needs ${avaxLabel(needWei)} AVAX for fees and you hold ` +
+            `${formatAvax(funds.totalWei)}. Send a little AVAX to your approver address, ` +
+            `then press Approve again — nothing in the queue is lost.`
+        );
+      }
 
       const tx = prepareContractCall({
         contract,
@@ -500,10 +539,11 @@ function ApprovalRow({
           Array.from({ length: count }, () => item.activityType),
           Array.from({ length: count }, () => proofHash),
         ],
-        // Explicit, not estimated — see the submit page's note: near-zero Fuji base
-        // fees make eth_estimateGas return garbage. Measured ~150k per entry on the
-        // current fee accounting, 20 entries max; unused gas is refunded.
-        gas: 5_000_000n,
+        // Explicit, not estimated, but sized to the entries this call actually sends —
+        // see lib/gas.ts. The flat 5,000,000 that used to sit here reserved 0.075 AVAX
+        // against a wallet the funds gate cleared at 0.001, which is why the contract
+        // has never recorded a single approval.
+        gas: approveGasFor(count),
       });
 
       /**
@@ -561,6 +601,16 @@ function ApprovalRow({
           } finally {
             setWaitingChain(false);
           }
+        } else if (/insufficient funds/i.test(msg)) {
+          // The balance read above was stale, or the fee market moved between the read
+          // and the send. Either way the node's own wording tells a front-desk clerk
+          // nothing, so say the number and the address instead. Nothing was sent, so the
+          // row is still pending and pressing Approve again after a top-up is safe.
+          return fail(
+            `Avalanche turned the approval down for fees: it wants ${avaxLabel(minApproveWei(count))} ` +
+              `AVAX held on your approver address. Top it up and press Approve again — ` +
+              `this submission is still waiting.`
+          );
         }
         return fail(msg);
       }
@@ -580,6 +630,12 @@ function ApprovalRow({
     setRejecting(true);
     setRejectError(null);
     try {
+      // Rejection writes nothing on-chain, so unlike an approval it carries no receipt
+      // to prove who decided it — the approver signs for it instead. Without that, the
+      // submission id was the only thing standing between a stranger and permanently
+      // killing a queue item that cannot be un-rejected.
+      if (!approverAccount) throw new Error("Connect your approver wallet first");
+      const auth = await signOrgAction(approverAccount, item.orgId, ORG_ACTIONS.activityReject);
       const res = await fetch("/api/activities", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -587,7 +643,8 @@ function ApprovalRow({
           id: item.id,
           status: "rejected",
           rejectionReason: reason,
-          decidedBy: approverAccount?.address,
+          decidedBy: approverAccount.address,
+          auth,
         }),
       });
       if (!res.ok) {
@@ -628,6 +685,11 @@ function ApprovalRow({
   const waiting = waitingFor(item.submittedAt);
   const proofIsLink = /^https?:\/\//i.test(item.proofUrl);
   const busy = isPending || waitingChain || settingUp;
+  // A balance that clears the page's floor still may not cover a heavy row: the page
+  // gate is sized for a weight-1 approval and this one repeats the entry once per point
+  // of weight. Say so on the row rather than letting the approver find out by tapping.
+  const rowNeedWei = minApproveWei(entriesFor(item));
+  const shortForThisRow = funds.ok && funds.totalWei < rowNeedWei;
 
   return (
     <li>
@@ -750,6 +812,14 @@ function ApprovalRow({
             )}
           </Button>
         </div>
+
+        {shortForThisRow && !error ? (
+          <p className="text-xs text-amber-glow">
+            This one is worth +{item.weight}, so it needs {avaxLabel(rowNeedWei)} AVAX for
+            fees — you hold {formatAvax(funds.totalWei)}. Send a little AVAX to your
+            approver address and this page picks it up by itself.
+          </p>
+        ) : null}
 
         {error ? <ErrorNote>{error}</ErrorNote> : null}
       </Card>
