@@ -21,6 +21,12 @@ import { describeLocation, describeSocials } from "@/lib/types";
  * The on-chain call itself stays with the operator's key (a hardhat script), not a
  * button here — the owner key deploys contracts and rotates approvers, and does not
  * belong in a browser. The screen tells the operator exactly what to run.
+ *
+ * Reading the queue does need a wallet, though: it is a list of businesses' emails,
+ * addresses and budgets, so the server only answers a request signed by the contract
+ * owner (or an account in OUTREACH_ADMINS), exactly as /admin/outreach already does.
+ * The connected account signs that read; an account that is allowed nowhere near this
+ * list sees the server's own refusal rather than the queue.
  */
 export default function AdminPage() {
   const account = useActiveAccount();
@@ -44,9 +50,14 @@ export default function AdminPage() {
 
       <main className="flex-1">
         {account ? (
-          <Applications viewer={account.address} />
+          <Applications account={account} />
         ) : (
           <Card>
+            {/*
+              Sign-in is not decoration here. The queue itself is behind requireOwner on
+              the server, so there is nothing to show an anonymous visitor — the whole
+              list is somebody else's contact details.
+            */}
             <p className="mb-4 text-sm text-mist-400">Sign in to view applications.</p>
             <SignIn />
           </Card>
@@ -56,12 +67,17 @@ export default function AdminPage() {
   );
 }
 
-function Applications({ viewer }: { viewer: string }) {
-  const apps = useApplications();
+/** The connected thirdweb account — it signs the queue read, so the address alone won't do. */
+type Account = NonNullable<ReturnType<typeof useActiveAccount>>;
+
+function Applications({ account }: { account: Account }) {
+  // The account is handed to the hook rather than its address: GET /api/applications
+  // now requires the owner's signature, and only the account itself can produce one.
+  const apps = useApplications(account);
   const owner = useContractOwner();
 
   const isOwner = owner.data
-    ? owner.data.toLowerCase() === viewer.toLowerCase()
+    ? owner.data.toLowerCase() === account.address.toLowerCase()
     : false;
 
   if (apps.loading && !apps.data) {
