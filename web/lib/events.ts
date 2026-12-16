@@ -18,6 +18,15 @@ import { IS_MAINNET } from "./rpc";
 // millions of blocks of nothing. MAINNET_DEPLOY_BLOCK is the `blockNumber` recorded for
 // the `avalanche` entry in contracts/deployments.json — re-read it from that file if the
 // contract is ever redeployed, and do not guess it.
+//
+// Worth knowing before you set NEXT_PUBLIC_DEPLOY_BLOCK and then wonder why nothing
+// changes: the MAX_LOOKBACK clamp below applies on every chain, and mainnet is already
+// millions of blocks past deployment, so `latest - MAX_LOOKBACK` is the larger number and
+// the deploy block never wins the floor comparison there. It sets the floor only on a
+// chain fewer than MAX_LOOKBACK blocks past its own deployment — Fuji, localhost, or the
+// first day after a redeploy. On mainnet its job is the other one: it is the mark that
+// tells a scan whether it reached the bottom of the history or was clamped short of it,
+// which is what `partial` below reports to the dashboards.
 const MAINNET_DEPLOY_BLOCK = 99_458_074n;
 const CONFIGURED_DEPLOY_BLOCK = BigInt(process.env.NEXT_PUBLIC_DEPLOY_BLOCK ?? "0");
 const DEPLOY_BLOCK =
@@ -43,7 +52,10 @@ const WINDOW = 100n;
 // ~50,000 blocks, around the last 28 hours of 2-second C-Chain blocks: long enough to
 // cover anything that happened while the Data API was down, short enough to complete. The
 // Data API path above is the one that sees the contract's whole history; this one is a
-// stopgap and says so in the console when it truncates.
+// stopgap, and when it truncates it says so twice: in the console (throttled, see
+// warnTruncated) and in the `partial` flag it hands back, because the liability curve
+// accumulates from zero and a truncated scan renders a business as owing almost nothing
+// rather than as having a short history.
 const MAX_SCAN_WINDOWS = 500n;
 const MAX_LOOKBACK = WINDOW * MAX_SCAN_WINDOWS;
 
@@ -74,6 +86,19 @@ export const budgetExhaustedEvent = prepareEvent({
 
 type PreparedEvent = ReturnType<typeof prepareEvent>;
 
+type ScannedLogs = Awaited<ReturnType<typeof getContractEvents>>;
+
+export interface EventFetch {
+  logs: ScannedLogs;
+  /**
+   * True when these logs are only the tail of the contract's history — the fallback scan
+   * ran and the MAX_LOOKBACK clamp cut it short of the deploy block. Every running total
+   * built from them starts mid-story, so a caller that shows cumulative figures has to
+   * say so rather than present them as the whole picture.
+   */
+  partial: boolean;
+}
+
 /**
  * Fetches the contract's events — indexed path first, window scan as the fallback.
  *
@@ -82,11 +107,12 @@ type PreparedEvent = ReturnType<typeof prepareEvent>;
  * contract has actually done, immune to the RPC's 100-block eth_getLogs cap, and not
  * dependent on thirdweb Insight being up. The window scan below survives as the
  * fallback so an AvaCloud outage costs speed, not data — though only the last
- * MAX_LOOKBACK blocks of it, which is the price of a fallback that finishes.
+ * MAX_LOOKBACK blocks of it, which is the price of a fallback that finishes, and which
+ * is why the result carries `partial` instead of pretending the two paths are equal.
  */
-export async function fetchEvents(events: PreparedEvent[]) {
+export async function fetchEvents(events: PreparedEvent[]): Promise<EventFetch> {
   try {
-    return await fetchEventsViaDataApi(events);
+    return { logs: await fetchEventsViaDataApi(events), partial: false };
   } catch (err) {
     console.warn(
       "[ubu-tangaza] Data API unavailable, falling back to block scanning:",
@@ -100,7 +126,7 @@ async function fetchEventsViaDataApi(events: PreparedEvent[]) {
   const hashes = await listContractTxHashes(CHAIN.id);
   const rpc = getRpcClient({ client, chain: CHAIN });
 
-  const out: Awaited<ReturnType<typeof getContractEvents>> = [];
+  const out: ScannedLogs = [];
   // Small batches: kind to the RPC, and ~an org's whole history is a dozen receipts.
   const BATCH = 8;
   for (let i = 0; i < hashes.length; i += BATCH) {
@@ -117,60 +143,144 @@ async function fetchEventsViaDataApi(events: PreparedEvent[]) {
   return out;
 }
 
-type ScannedLogs = Awaited<ReturnType<typeof getContractEvents>>;
+/**
+ * What a completed scan found, the height it had read up to, and the oldest block it
+ * covers, per set of events asked for. The ledger hooks re-poll every 20 seconds, so
+ * without this each tick re-walked the same 500 windows to rediscover the same logs; with
+ * it, a resumed tick scans only the recent blocks.
+ *
+ * The hazard this cache has to respect is not a reorg. A log we have read cannot
+ * un-happen — the C-Chain finalises a block before eth_blockNumber reports it. The danger
+ * runs the other way: recording a log we were not yet *able* to read as read. The height
+ * comes from eth_blockNumber, but the logs come from thirdweb Insight, which is where
+ * getContractEvents looks first (it defaults to useIndexer: true and only falls back to
+ * eth_getLogs when Insight throws), and an indexer is always some blocks behind the tip.
+ * Even on the fallback path api.avax.network is load-balanced, so the node answering
+ * getLogs can be behind the node that answered eth_blockNumber. If a resumed scan simply
+ * started above the cached height, an approval that landed seconds before that height was
+ * read would be marked scanned without ever being fetched, and nothing would look at
+ * those blocks again for the life of the tab — on a product whose headline problem is
+ * getting the first approvals to land, silently dropping the freshest ones from the only
+ * view of them is the worst failure this file could have. So `upTo` is a high-water mark
+ * for bookkeeping only: a resumed scan re-reads RESUME_OVERLAP blocks below it and
+ * dedupes, rather than trusting the height.
+ */
+const scanned = new Map<string, { upTo: bigint; oldest: bigint; logs: ScannedLogs }>();
 
 /**
- * What a completed scan found, and the block it had reached, per set of events asked
- * for. The ledger hooks re-poll every 20 seconds, so without this each tick re-walked
- * the same 500 windows to rediscover the same logs; with it, the second tick scans only
- * the ~10 blocks that are new. Nothing here needs reorg handling: the C-Chain finalises
- * a block before eth_blockNumber reports it, so a log we have read cannot un-happen.
+ * How far below the last scan's high-water mark a resumed scan starts again. 500 blocks is
+ * ~17 minutes of 2-second C-Chain blocks, comfortably more than any indexer lag we have
+ * seen, and five re-read windows per tick is nothing beside the 500 a cold start walks.
  */
-const scanned = new Map<string, { upTo: bigint; logs: ScannedLogs }>();
+const RESUME_OVERLAP = WINDOW * 5n;
 
-/** Scans in progress, so a poll tick joins the running scan instead of starting a rival one. */
-const scansInFlight = new Map<string, Promise<ScannedLogs>>();
+/** A log's identity, for deduping the blocks a resumed scan deliberately re-reads. */
+const logKey = (log: ScannedLogs[number]) => `${log.transactionHash}:${log.logIndex}`;
+
+/**
+ * Scans in progress, so a poll tick joins the running scan instead of starting a rival
+ * one — recorded with the time each started, because joining is only safe while the scan
+ * is still alive. thirdweb installs an AbortController only when `requestTimeoutMs` is
+ * passed (node_modules/thirdweb/dist/esm/utils/fetch.js) and nothing here passes one, so a
+ * single wedged socket inside the 500-window walk leaves the promise pending for ever.
+ * Without the deadline below, every later tick would join that dead promise and the ledger
+ * would never load again in this tab — before the in-flight guard existed a hung request
+ * at least healed itself on the next tick, and that property has to survive the guard.
+ */
+const scansInFlight = new Map<
+  string,
+  { startedAt: number; promise: Promise<EventFetch> }
+>();
+
+/**
+ * Three ledger poll periods (lib/hooks.ts polls the ledger every 20s). A cold scan is 500
+ * sequential windows and can legitimately take tens of seconds on a slow link, so the
+ * deadline has to be generous; past it we assume the socket is wedged rather than slow.
+ */
+const SCAN_DEADLINE_MS = 60_000;
 
 /** topic0 per event, which is exactly what makes two callers' event sets the same scan. */
 const scanKey = (events: PreparedEvent[]) => events.map((e) => e.hash).join(",");
 
-function fetchEventsByScanning(events: PreparedEvent[]) {
+function fetchEventsByScanning(events: PreparedEvent[]): Promise<EventFetch> {
   const key = scanKey(events);
 
   // useAsync's cleanup only suppresses setState; it cannot abort a loop that is already
   // running (lib/hooks.ts). So the guard has to live here, or a 20-second poll on a slow
-  // scan simply runs two of them, then three.
+  // scan simply runs two of them, then three. Past the deadline we stop joining and start
+  // a fresh walk instead: a promise we can neither abort nor time out is indistinguishable
+  // from a dead one, and one duplicate scan costs far less than a ledger that never
+  // arrives.
   const running = scansInFlight.get(key);
-  if (running) return running;
+  if (running && Date.now() - running.startedAt < SCAN_DEADLINE_MS) return running.promise;
 
-  const scan = scanWindows(key, events).finally(() => {
-    scansInFlight.delete(key);
-  });
-  scansInFlight.set(key, scan);
-  return scan;
+  const entry = { startedAt: Date.now(), promise: scanWindows(key, events) };
+  scansInFlight.set(key, entry);
+  // Clear the entry once it settles, but only while it is still the current one: a scan
+  // abandoned as wedged must not evict the replacement that is by then doing the real
+  // work. The swallowed rejection is bookkeeping only — the caller still sees the real
+  // rejection on `entry.promise`; this branch exists so the cleanup does not register as
+  // an unhandled one.
+  void entry.promise
+    .catch(() => {})
+    .finally(() => {
+      if (scansInFlight.get(key) === entry) scansInFlight.delete(key);
+    });
+  return entry.promise;
 }
 
-async function scanWindows(key: string, events: PreparedEvent[]): Promise<ScannedLogs> {
+// The truncation warning fires from a 20-second poll, so it has to be throttled or it is
+// noise nobody reads. It used to be gated on "first scan of this session" instead, which
+// hid it from exactly the person who opens the console an hour into an outage wondering
+// why the liability curve is short. Once every ten minutes per tab is loud enough to find
+// and quiet enough to keep.
+const TRUNCATION_WARN_EVERY_MS = 10 * 60_000;
+let lastTruncationWarnAt = 0;
+
+function warnTruncated(oldest: bigint) {
+  if (lastTruncationWarnAt && Date.now() - lastTruncationWarnAt < TRUNCATION_WARN_EVERY_MS) {
+    return;
+  }
+  lastTruncationWarnAt = Date.now();
+  console.warn(
+    `[ubu-tangaza] Block scanning reaches back only ${MAX_LOOKBACK} blocks, to block ${oldest}, ` +
+      `so anything older is missing from this view until the AvaCloud Data API answers again.` +
+      (CONFIGURED_DEPLOY_BLOCK > 0n
+        ? ""
+        : " NEXT_PUBLIC_DEPLOY_BLOCK is also unset — set it from contracts/deployments.json.")
+  );
+}
+
+async function scanWindows(key: string, events: PreparedEvent[]): Promise<EventFetch> {
   const rpc = getRpcClient({ client, chain: CHAIN });
   const latest = await eth_blockNumber(rpc);
 
   const floor = latest > MAX_LOOKBACK ? latest - MAX_LOOKBACK : 0n;
   const earliest = DEPLOY_BLOCK > floor ? DEPLOY_BLOCK : floor;
 
-  const previous = scanned.get(key);
-  const out: ScannedLogs = previous ? [...previous.logs] : [];
-  // Resume where the last completed scan stopped; only a first scan pays the full walk.
-  const start = previous && previous.upTo >= earliest ? previous.upTo + 1n : earliest;
+  // A cached scan can only be resumed while its range still meets ours. If the clamp has
+  // climbed past where it stopped — the Data API came back, served the page for a day or
+  // more, then failed again — the blocks in between are a hole no scan will ever fill, and
+  // extending the entry would publish the logs either side of that hole as a continuous
+  // history. A short history is recoverable; one with a gap in the middle silently
+  // mis-states every running total. So treat a stale entry as a cold start.
+  const cached = scanned.get(key);
+  const previous = cached && cached.upTo + 1n >= earliest ? cached : undefined;
+  if (cached && !previous) scanned.delete(key);
 
-  if (!previous && earliest > DEPLOY_BLOCK) {
-    console.warn(
-      `[ubu-tangaza] Block scanning only reaches back ${MAX_LOOKBACK} blocks (from ${earliest}), ` +
-        `so anything older is missing from this view until the AvaCloud Data API answers again.` +
-        (CONFIGURED_DEPLOY_BLOCK > 0n
-          ? ""
-          : " NEXT_PUBLIC_DEPLOY_BLOCK is also unset — set it from contracts/deployments.json.")
-    );
-  }
+  // Resume below the high-water mark, never at it — see the note on `scanned`. Only a
+  // first (or stale) scan pays the full walk.
+  const resumeFrom = previous ? previous.upTo + 1n - RESUME_OVERLAP : earliest;
+  const start = resumeFrom > earliest ? resumeFrom : earliest;
+
+  // The bottom of the history we end up holding is wherever the first uninterrupted scan
+  // of this chain of resumes began, not where this walk begins.
+  const oldest = previous ? previous.oldest : earliest;
+  const partial = oldest > DEPLOY_BLOCK;
+  if (partial) warnTruncated(oldest);
+
+  const out: ScannedLogs = previous ? [...previous.logs] : [];
+  const seen = new Set(out.map(logKey));
 
   for (let from = start; from <= latest; from += WINDOW) {
     const to = from + WINDOW - 1n > latest ? latest : from + WINDOW - 1n;
@@ -180,11 +290,24 @@ async function scanWindows(key: string, events: PreparedEvent[]): Promise<Scanne
       fromBlock: from,
       toBlock: to,
     });
-    out.push(...batch);
+    for (const log of batch) {
+      // The overlap re-reads blocks already folded in, so the same log arrives twice.
+      // Appending it twice would double-count issuedKES and redeemedKES in loadOrgLedger
+      // and show every credit in the recent feed two or three times over.
+      const id = logKey(log);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(log);
+    }
   }
 
-  scanned.set(key, { upTo: latest, logs: out });
-  return out;
+  // Do not let an abandoned scan overwrite a newer entry: if a walk we gave up on as
+  // wedged finally settles after its replacement has written, its logs stop at an older
+  // tip and are the poorer of the two.
+  const current = scanned.get(key);
+  if (!current || current.upTo <= latest) scanned.set(key, { upTo: latest, oldest, logs: out });
+
+  return { logs: out, partial };
 }
 
 export interface LedgerPoint {
@@ -217,14 +340,25 @@ export interface OrgLedger {
   totalActivities: number;
   /** True once the org has hit its cap and an approval failed to mint. */
   exhausted: boolean;
+  /**
+   * True when this was folded from a truncated fallback scan rather than the full
+   * history. The totals below all accumulate from zero over whatever logs arrived, so a
+   * truncated scan does not shorten the liability curve, it moves it: the series starts
+   * near zero outstanding and the business reads as owing almost nothing. Every screen
+   * that draws `points` has to say the history is incomplete instead of presenting the
+   * curve as the liability.
+   */
+  partial: boolean;
 }
 
 /**
- * Folds the org's whole event history into everything the org dashboards need:
- * the liability curve, the leaderboard, and a recent-activity feed.
+ * Folds the org's event history into everything the org dashboards need: the liability
+ * curve, the leaderboard, and a recent-activity feed. "History" is the whole of it on the
+ * indexed path and only the last MAX_LOOKBACK blocks when the fallback scan truncated,
+ * which is what the `partial` flag on the result exists to tell the caller.
  */
 export async function loadOrgLedger(orgId: bigint): Promise<OrgLedger> {
-  const logs = await fetchEvents([
+  const { logs, partial } = await fetchEvents([
     rewardEarnedEvent,
     redeemedEvent,
     activityApprovedEvent,
@@ -331,6 +465,7 @@ export async function loadOrgLedger(orgId: bigint): Promise<OrgLedger> {
     recent: recent.reverse().slice(0, 40),
     totalActivities,
     exhausted,
+    partial,
   };
 }
 
@@ -349,12 +484,17 @@ export interface AdvocateHistoryEntry {
  * This exists so an advocate can point a wallet — ours, or Core, or anything holding
  * the same account — at their history and see every entry as a real transaction. The
  * chain is the record; this just reads it back.
+ *
+ * `partial` is ignored here on purpose, unlike in loadOrgLedger: this is a list of
+ * individual entries, already capped at the 30 newest, so a truncated scan costs a member
+ * old rows off the bottom of a list that was never claiming to be complete. Nothing here
+ * accumulates, so nothing here can be made wrong by a missing older log.
  */
 export async function loadAdvocateHistory(
   advocate: string,
   orgId: bigint
 ): Promise<AdvocateHistoryEntry[]> {
-  const logs = await fetchEvents([
+  const { logs } = await fetchEvents([
     activitySubmittedEvent,
     activityApprovedEvent,
     rewardEarnedEvent,
