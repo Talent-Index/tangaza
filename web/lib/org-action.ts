@@ -24,6 +24,14 @@ export const ORG_ACTIONS = {
   rewardGive: "reward.give",
   billingIntent: "billing.intent",
   campaignFund: "campaign.fund",
+  /**
+   * Rejecting a submission. Approving is self-authorising — the contract refuses
+   * approvals from anyone but the org's registered approver, so an ActivityApproved
+   * log in the receipt *is* the proof. Rejection writes nothing on-chain, which left
+   * it with no gate at all: anyone who knew a submission id could permanently kill
+   * any business's queue item, and rejection is not reversible.
+   */
+  activityReject: "activity.reject",
 } as const;
 
 export type OrgAction = (typeof ORG_ACTIONS)[keyof typeof ORG_ACTIONS];
