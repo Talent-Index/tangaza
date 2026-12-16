@@ -14,6 +14,44 @@ const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_EDGE = 1600;
 
 /**
+ * The photo's own dimensions, read without decoding it into a bitmap.
+ *
+ * `createImageBitmap` can decode straight to a target size, which is the difference
+ * between allocating a full 8-megapixel bitmap (~32 MB, on the budget Android this
+ * whole path exists for) and allocating the ~2 megapixels we actually send. But the
+ * target has to be computed from the photo's real size: asking for a fixed 1600px
+ * width would *upscale* the tall screenshots members share — a 1080×5000 one becomes
+ * 1600×7400 — and cost more memory than it saves.
+ *
+ * An <img> reports naturalWidth/naturalHeight as soon as the header has been read, and
+ * because this element is never inserted into the document or painted, the browser has
+ * no reason to rasterise it; an engine that decodes eagerly regardless is no worse off
+ * than the unconditional full-size decode this replaces, and the element is dropped
+ * before the real decode starts. Those numbers already have EXIF orientation applied,
+ * so they describe the photo the way the member sees it in their gallery.
+ *
+ * Returns null if the browser cannot read it at all; the caller then decodes without a
+ * size hint rather than refusing the photo.
+ */
+async function naturalSize(file: File): Promise<{ width: number; height: number } | null> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("decode failed"));
+      img.src = url;
+    });
+    if (!img.naturalWidth || !img.naturalHeight) return null;
+    return { width: img.naturalWidth, height: img.naturalHeight };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
  * Re-draw an oversized photo small enough to send.
  *
  * A modern phone's rear camera writes 3-8 MB JPEGs, so the normal case — a member
@@ -30,13 +68,45 @@ async function withinUploadLimit(file: File): Promise<File> {
   if (typeof createImageBitmap !== "function") return file;
 
   try {
-    const bitmap = await createImageBitmap(file);
+    const size = await naturalSize(file);
+    const hint = size
+      ? Math.max(
+          1,
+          Math.round(size.width * Math.min(1, MAX_EDGE / Math.max(size.width, size.height)))
+        )
+      : undefined;
+
+    /*
+      `imageOrientation: "from-image"` is passed because the default was "none" for most
+      of this API's life and only moved to "from-image" later, so on an engine that still
+      has the old default a portrait photo comes back lying on its side — and since the
+      canvas re-encode drops EXIF, nothing downstream can put it right. The approver
+      would open a sideways receipt with no way to turn it.
+
+      Only resizeWidth is given, never both axes. Handing the decoder a width *and* a
+      height computed from the orientation-corrected dimensions would stretch the photo
+      on any engine that applies the EXIF rotation after scaling, whereas a single axis
+      preserves the aspect ratio whichever order it works in. The cost of that is a
+      bitmap that can come back larger than MAX_EDGE on one side when the axes were
+      swapped; the canvas below is sized from the bitmap's real dimensions, so it brings
+      that case back to the limit anyway.
+    */
+    const bitmap = await createImageBitmap(file, {
+      imageOrientation: "from-image",
+      resizeQuality: "high",
+      ...(hint === undefined ? {} : { resizeWidth: hint }),
+    });
     const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
+    if (!ctx) {
+      // Release the decoded pixels before giving up, or a phone that cannot give us a
+      // 2D context keeps a multi-megabyte bitmap alive until the next collection.
+      bitmap.close();
+      return file;
+    }
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     bitmap.close();
 
