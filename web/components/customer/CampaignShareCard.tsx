@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useToast } from "@/components/toast";
-import { Button, Card } from "@/components/ui";
+import { Button, Card, Spinner } from "@/components/ui";
 
 type ShareLink = {
   url: string;
@@ -23,9 +23,17 @@ export function CampaignShareCard({
 }) {
   const { success, error: toastError } = useToast();
   const [link, setLink] = useState<ShareLink | null>(null);
+  // A failed mint used to render nothing at all — no spinner, no error, no retry. On a
+  // patchy connection the member got through sign-in and join and then found a blank
+  // space where their link should be, with nothing on screen saying anything was
+  // missing, so they had no reason to reload. Some of them copy the plain campaign link
+  // from the sidebar instead, and a friend who joins through that is credited to nobody.
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setFailed(false);
     (async () => {
       try {
         const res = await fetch("/api/campaigns/share", {
@@ -33,19 +41,46 @@ export function CampaignShareCard({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ slug, address }),
         });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error(`share link failed (${res.status})`);
         const json = (await res.json()) as ShareLink;
         if (!cancelled) setLink(json);
       } catch {
-        // Card stays empty; the rest of the page still works.
+        // Minting is idempotent (store.getOrCreateShareLink returns the same code for
+        // the same campaign and sharer), so retrying costs nothing and loses no clicks.
+        if (!cancelled) setFailed(true);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [slug, address]);
+  }, [slug, address, attempt]);
 
-  if (!link) return null;
+  if (!link) {
+    return (
+      <Card className="border-crimson-500/30 bg-crimson-500/5">
+        {failed ? (
+          <>
+            <p className="text-sm font-semibold">Your personal link didn&rsquo;t load</p>
+            <p className="mt-1 text-xs leading-relaxed text-mist-500">
+              Without it, a friend who joins is not counted to you. Check your connection
+              and try again.
+            </p>
+            <Button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className="mt-3 w-full sm:w-auto"
+            >
+              Try again
+            </Button>
+          </>
+        ) : (
+          <p className="flex items-center gap-2 text-sm text-mist-400">
+            <Spinner className="size-4" /> Getting your personal link…
+          </p>
+        )}
+      </Card>
+    );
+  }
 
   async function share() {
     if (!link) return;
