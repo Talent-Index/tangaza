@@ -19,6 +19,7 @@ import {
   useCredentialName,
   useOnChainHistory,
 } from "@/lib/hooks";
+import { ADVOCATE_ACTIONS, signAdvocateAction } from "@/lib/advocate-action";
 import { shortAddress, timeAgo } from "@/lib/format";
 import { normaliseHandle } from "@/lib/types";
 
@@ -48,6 +49,7 @@ export default function ProfilePage() {
 }
 
 function ProfileForm({ address }: { address: string }) {
+  const account = useActiveAccount();
   const me = useAdvocateProfile(address);
   const credentialName = useCredentialName();
   const email = useCredentialEmail();
@@ -76,6 +78,14 @@ function ProfileForm({ address }: { address: string }) {
     setSaving(true);
 
     try {
+      if (!account) throw new Error("Sign in again to save your profile");
+      // The address in the body is a claim, not proof: until this signature, anyone
+      // who knew a member's wallet address could rewrite their name. The wallet is the
+      // only credential an advocate has, so it signs the change. A refusal throws out
+      // of here and lands in the catch below, where the member can see it — nothing is
+      // saved and nothing pretends it was.
+      const auth = await signAdvocateAction(account, ORG_ID, ADVOCATE_ACTIONS.profileSave);
+
       const nameRes = await fetch("/api/me", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -83,6 +93,7 @@ function ProfileForm({ address }: { address: string }) {
           orgId: String(ORG_ID),
           address,
           displayName: name.trim(),
+          auth,
         }),
       });
       if (!nameRes.ok) {
