@@ -11,6 +11,7 @@ import { useToast } from "@/components/toast";
 import { Button, Card, ErrorNote, Spinner, TxReceipt } from "@/components/ui";
 import { contract } from "@/lib/client";
 import { formatDate, kesLabel } from "@/lib/format";
+import { REDEEM_GAS } from "@/lib/gas";
 import { getCredit, type CreditState } from "@/lib/reads";
 import { REWARD_TYPES, rewardLabel } from "@/lib/types";
 
@@ -61,8 +62,11 @@ function Redeem({ creditId, address }: { creditId: string; address: string }) {
       method: "redeem",
       params: [BigInt(creditId), rewardType],
       // Explicit, not estimated — see the submit page's note: near-zero Fuji base
-      // fees make eth_estimateGas return garbage. Redeem runs ~100k.
-      gas: 300_000n,
+      // fees make eth_estimateGas return garbage. Redeem runs ~100k. The number itself
+      // lives in lib/gas.ts with every other limit, because on mainnet a gas limit is
+      // what the wallet's balance is reserved against, so the funds gate and the faucet
+      // have to be sized off the same figure this call sends.
+      gas: REDEEM_GAS,
     });
 
     // Gas comes out of the advocate's own balance (faucet drip) — a tiny fee, no
