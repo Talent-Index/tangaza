@@ -2,8 +2,10 @@
 
 import Image from "next/image";
 import { useEffect, useState } from "react";
+import { useActiveAccount } from "thirdweb/react";
 import { useToast } from "@/components/toast";
 import { Button, Card, ErrorNote, Pill } from "@/components/ui";
+import { ADVOCATE_ACTIONS, signAdvocateAction } from "@/lib/advocate-action";
 import { ORG_ID } from "@/lib/chain";
 import { normalizeKenyanPhone } from "@/lib/payments/phone";
 import { PaymentsBanner, statusLabel } from "./FundingScreen";
@@ -79,6 +81,7 @@ function toneFor(status: string): "good" | "bad" | "warn" | "neutral" {
  * examples so the statuses are visible. A signed-in Ambassador sees their own rows.
  */
 export function RewardPayouts({ address }: { address?: string }) {
+  const account = useActiveAccount();
   const { success, error: toastError } = useToast();
   const [mode, setMode] = useState<ModeState | null>(null);
   const [rows, setRows] = useState<RewardPayout[] | null>(null);
@@ -135,10 +138,24 @@ export function RewardPayouts({ address }: { address?: string }) {
     setSaving(true);
     setError(null);
     try {
+      if (!account) throw new Error("Sign in again to save your number");
+      // This is the number cash rewards are paid to, so it is the one profile field
+      // worth stealing: before this signature the body's address was the only thing
+      // saying who was calling, and anyone who knew a member's wallet address could
+      // point their payouts at a phone of their own. If the member declines the
+      // signature the throw lands in the catch below and they are told, rather than
+      // being shown a saved number that was never written.
+      const auth = await signAdvocateAction(account, ORG_ID, ADVOCATE_ACTIONS.mpesaSave);
+
       const res = await fetch("/api/me", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orgId: String(ORG_ID), address, mpesaPhone: phone.trim() }),
+        body: JSON.stringify({
+          orgId: String(ORG_ID),
+          address,
+          mpesaPhone: phone.trim(),
+          auth,
+        }),
       });
       const json = (await res.json()) as { error?: string; profile?: { mpesaPhoneMasked?: string } };
       if (!res.ok) throw new Error(json.error ?? "Could not save the number");
