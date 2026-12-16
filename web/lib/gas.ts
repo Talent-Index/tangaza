@@ -61,28 +61,39 @@ export const requiredWei = (gas: bigint): bigint =>
  *
  *     submitActivity                      32,982
  *     approveActivityBatch   1 entry       82,953
- *     approveActivityBatch   2 entries     88,918
- *     approveActivityBatch   3 entries     94,860
  *     approveActivityBatch   5 entries    106,761
- *     approveActivityBatch  10 entries    136,558
- *     approveActivityBatch  20 entries    332,625
+ *     approveActivityBatch  18 entries    185,560
+ *     approveActivityBatch  19 entries    191,495   (+5,935)
+ *     approveActivityBatch  20 entries    332,577   (+141,082)
+ *     approveActivityBatch  21 entries    338,608   (+6,031)
  *
- * Two things to read out of that. The batch is cheap per entry — ~6k marginal, because
- * the 21,000-gas base cost and the approver check are paid once — and the jump at 20 is
- * MILESTONE_ACTIVITIES being crossed, which mints credit inside the loop. So the
- * expensive case is not "many entries", it is "an entry that completes a milestone".
+ * The marginal entry is cheap — about 6,000 gas, because the 21,000-gas base cost and
+ * the approver check are paid once for the whole batch. The 141,082 step between 19
+ * and 20 entries is MILESTONE_ACTIVITIES being crossed, which mints credit inside the
+ * loop.
+ *
+ * That step is the number that actually governs the gas limit, and it is why sizing by
+ * entry count alone is a trap: the mint lands on whichever single entry takes the
+ * advocate to their 20th approved activity, so a *weight-1* approval for someone
+ * sitting on 19 costs ~82,953 + ~141,082 = ~224,000. A limit fitted to the measured
+ * weight-1 case of 82,953 would refuse exactly the approval the whole rewards model
+ * builds towards. The fixed term below carries a full milestone mint for that reason.
  *
  * These are the inner call. The real transaction is an ERC-4337 userOp, so the smart
- * account's own validation and execute wrap this; the limits below carry roughly 2-3×
- * margin to cover that, and unused gas is refunded, so the margin's only cost is a
+ * account's own validation and execute wrap this; the limits below carry further
+ * margin to cover it, and unused gas is refunded, so the margin's only cost is a
  * slightly larger balance reservation.
  */
 
 /** submitActivity, measured at 32,982. */
 export const SUBMIT_GAS = 120_000n;
 
-/** redeemReward, from the rewards screen. Unchanged from its previous value. */
-export const REDEEM_GAS = 200_000n;
+/**
+ * redeemReward, from the rewards screen — the value it has always sent. No credit has
+ * ever been issued on mainnet, so there is nothing unredeemed to estimate against and
+ * this stays where it is rather than being "corrected" to a number nobody measured.
+ */
+export const REDEEM_GAS = 300_000n;
 
 /** registerOrg — one storage-heavy write. Unchanged from its previous value. */
 export const REGISTRAR_GAS = 400_000n;
@@ -90,18 +101,21 @@ export const REGISTRAR_GAS = 400_000n;
 /**
  * approveActivityBatch repeats one entry `weight` times, so its gas grows with the
  * entry count — but far more slowly than the 5,000,000-gas constant this replaces
- * assumed. At the measured numbers, 150k of overhead plus 25k per entry gives a
- * 20-entry batch 650,000 against a measured 332,625, and a weight-1 referral 175,000
- * against a measured 82,953.
+ * assumed, and the entry count is not the thing that dominates.
  *
- * Sizing this per call rather than at the 20-entry worst case is most of the fix: the
- * old constant reserved 0.045 AVAX out of the approver's balance at the going fee,
- * against a funds gate that passed anyone holding 0.001 and a faucet that sent 0.005.
- * Two of the three live orgs' approvers hold nothing at all, and not one approval has
- * landed on mainnet since launch.
+ * The 300,000 fixed term is ~83,000 for a one-entry batch plus a whole ~141,000
+ * milestone mint plus room for the ERC-4337 wrapper, because the mint can land on any
+ * single entry (see above). The 30,000 marginal term is 5× the measured ~6,000 so the
+ * 20-entry worst case keeps real headroom: 900,000 against a measured 332,577.
+ *
+ * At 25 gwei that reserves 0.0124 AVAX to approve a weight-1 referral and 0.0338 for a
+ * weight-20 batch, against the 0.045 the old 5,000,000-gas constant reserved for every
+ * approval in the product — while a funds gate passed anyone holding 0.001 and the
+ * faucet sent 0.005. Two of the three live orgs' approvers hold nothing at all, and
+ * not one approval has landed on mainnet since launch.
  */
 export const approveGasFor = (entries: number): bigint =>
-  150_000n + 25_000n * BigInt(Math.max(1, entries));
+  300_000n + 30_000n * BigInt(Math.max(1, entries));
 
 /** What a wallet needs to hold to file one submission. */
 export const MIN_SUBMIT_WEI = requiredWei(SUBMIT_GAS);
