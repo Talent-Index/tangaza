@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useProfiles } from "thirdweb/react";
 import { ORG_ID } from "./chain";
 import { client, isConfigured } from "./client";
@@ -13,6 +13,8 @@ import {
   type OrgLedger,
 } from "./events";
 import { useChainTick } from "./live";
+import type { SigningAccount } from "./org-action";
+import { OUTREACH_ACTIONS, signOutreachAction, type OutreachAuth } from "./outreach-action";
 import {
   getAdvocate,
   getCredits,
@@ -172,16 +174,75 @@ export function useBusinessDetails(orgId: bigint = ORG_ID) {
   );
 }
 
-/** The platform's queue of business applications. */
-export function useApplications() {
+/**
+ * How long a signed owner credential is re-used before this hook signs again.
+ *
+ * The server throws out anything older than SIGNATURE_WINDOW_MS (5 minutes,
+ * lib/verify.ts), so the credential has to be refreshed; three minutes leaves two
+ * spare for a slow request and the drift of a laptop clock, and still means an
+ * external owner wallet is asked to sign roughly once while the operator reads the
+ * queue rather than on every poll tick.
+ */
+const OWNER_CREDENTIAL_REUSE_MS = 3 * 60 * 1000;
+
+/**
+ * The platform's queue of business applications, signed for by the owner's wallet.
+ *
+ * The unscoped GET is behind `requireOwner` (app/api/applications/route.ts) because it
+ * answers with every applicant's email, street address, budget and pledge. This hook is
+ * the only caller of that form, so without a credential /admin shows "Could not load
+ * applications (401)" where the queue used to be — which is why `account` is the signer
+ * itself and not merely an address: signing is the whole point.
+ *
+ * `enabled` is false until an account exists, so a visitor who has not signed in yet
+ * never fires a request that can only be refused, and /admin keeps showing its sign-in
+ * card instead of an error.
+ *
+ * The signature is cached across refetches. This hook polls, and `useAsync` also
+ * refetches on every chain tick, so signing per request would have asked a browser
+ * wallet to approve a message every ten seconds — an operator watching the queue would
+ * have spent the afternoon dismissing prompts. A refusal from the server clears the
+ * cache rather than re-sending a credential the server has already rejected, so a
+ * second attempt signs fresh.
+ */
+export function useApplications(account?: SigningAccount) {
+  const credential = useRef<OutreachAuth | null>(null);
+  const address = account?.address;
+
   return useAsync<ApplicationSummary[]>(
     async () => {
-      const res = await fetch("/api/applications", { cache: "no-store" });
-      if (!res.ok) throw new Error(`Could not load applications (${res.status})`);
+      const signer = account!;
+      const cached = credential.current;
+      if (
+        !cached ||
+        cached.address !== signer.address ||
+        Date.now() - cached.ts > OWNER_CREDENTIAL_REUSE_MS
+      ) {
+        credential.current = await signOutreachAction(signer, OUTREACH_ACTIONS.read);
+      }
+      const auth = credential.current!;
+
+      // A GET carries the credential in the query string. It stays read-only and still
+      // ages out inside the signature window, so a URL that leaks out of someone's
+      // history is a stale signature rather than a key to the applicant list.
+      const query = new URLSearchParams({
+        address: auth.address,
+        ts: String(auth.ts),
+        signature: auth.signature,
+      });
+      const res = await fetch(`/api/applications?${query}`, { cache: "no-store" });
+      if (!res.ok) {
+        credential.current = null;
+        // The route explains a refusal — an account that is not the owner is told to
+        // add itself to OUTREACH_ADMINS, which is far more use to the operator than a
+        // bare status code.
+        const reason = ((await res.json().catch(() => null)) as { error?: string } | null)?.error;
+        throw new Error(reason ?? `Could not load applications (${res.status})`);
+      }
       return ((await res.json()) as { applications: ApplicationSummary[] }).applications;
     },
-    [],
-    true,
+    [address],
+    Boolean(account),
     POLL_ORG
   );
 }
