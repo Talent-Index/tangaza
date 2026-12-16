@@ -2,14 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAddress } from "viem";
 import { settleApprovedCashReward } from "@/lib/payments/hooks";
 import { createActivity, decideActivity, getActivity, listActivities } from "@/lib/store";
-import { verifyApprovalReceipt, verifySubmissionReceipt } from "@/lib/verify";
+import { isProofSalt } from "@/lib/proof";
+import { ORG_ACTIONS } from "@/lib/org-action";
+import { requireApprover, verifyApprovalReceipt, verifySubmissionReceipt } from "@/lib/verify";
 import type { PendingStatus } from "@/lib/types";
 
 /**
  * The bridge between "customer submits" and "org approves on-chain".
  *
  *   POST   – customer submits an activity + proof URL  -> status: pending
- *   GET    – org (or customer) lists the queue          ?orgId=1&status=pending
+ *   GET    – org (or customer) lists one scope's queue  ?orgId=1&status=pending
  *   PATCH  – mark approved/rejected AFTER the on-chain tx confirms
  *
  * Nothing here is authoritative about rewards. The chain is. This queue only
@@ -31,9 +33,33 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  /**
+   * A read has to say whose queue it is asking for.
+   *
+   * listActivities turns every missing filter into "no restriction" (the where clause is
+   * `orgId is null or s.org_id = orgId`, lib/store.ts), so a GET with neither orgId nor
+   * advocate returned every submission every business has ever received: the proof photo
+   * URLs, the member's resolved display name, and the note — which for the December
+   * referral engagements is the referred friend's name, because that is literally what
+   * the submit form asks for. None of that is public and there is no session here to
+   * narrow it by, so the caller has to name the scope. Both real callers already do: the
+   * org page passes orgId, the member's own history passes advocate.
+   */
+  const orgId = params.get("orgId") ?? undefined;
+  const advocate = params.get("advocate") ?? undefined;
+  if (!orgId && !advocate) {
+    return NextResponse.json(
+      { error: "orgId or advocate is required — this queue is not listed in full" },
+      { status: 400 }
+    );
+  }
+  if (advocate && !isAddress(advocate)) {
+    return NextResponse.json({ error: "advocate must be an address" }, { status: 400 });
+  }
+
   const activities = await listActivities({
-    orgId: params.get("orgId") ?? undefined,
-    advocate: params.get("advocate") ?? undefined,
+    orgId,
+    advocate,
     status: status as PendingStatus | undefined,
   });
 
@@ -48,13 +74,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
   }
 
-  const { orgId, advocate, advocateLabel, engagementTypeId, proofUrl, note, submitTx, campaignId } =
+  const {
+    orgId, advocate, advocateLabel, engagementTypeId, proofUrl, proofSalt, note,
+    submitTx, campaignId,
+  } =
     body as {
       orgId?: string;
       advocate?: string;
       advocateLabel?: string;
       engagementTypeId?: string;
       proofUrl?: string;
+      proofSalt?: string;
       note?: string;
       submitTx?: string;
       campaignId?: string;
@@ -91,6 +121,18 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // The salt the wallet minted before it signed is half of the proof hash the chain now
+  // holds, so a malformed one cannot be quietly dropped: we would verify the receipt
+  // against a different hash than the transaction carries and reject a submission that
+  // really landed. Absent is still fine — clients older than this release send none, and
+  // proofHashOf without a salt reproduces exactly what those transactions recorded.
+  if (proofSalt !== undefined && !isProofSalt(proofSalt)) {
+    return NextResponse.json(
+      { error: "proofSalt must be the 32-character value the submit page minted" },
+      { status: 400 }
+    );
+  }
+
   /**
    * The submission has to already exist on-chain, written by the advocate's own
    * wallet. We verify the receipt rather than a signature: under ERC-4337 the
@@ -111,6 +153,7 @@ export async function POST(req: NextRequest) {
     orgId: String(orgId),
     advocate,
     proofUrl,
+    proofSalt,
   });
 
   if (!verdict.ok) {
@@ -123,6 +166,7 @@ export async function POST(req: NextRequest) {
     advocateLabel: advocateLabel?.slice(0, 60),
     engagementTypeId,
     proofUrl: proofUrl?.slice(0, 500),
+    proofSalt,
     note: noteText,
     campaignId,
     submitTx,
@@ -146,12 +190,13 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
   }
 
-  const { id, status, txHash, rejectionReason, decidedBy } = body as {
+  const { id, status, txHash, rejectionReason, decidedBy, auth } = body as {
     id?: string;
     status?: string;
     txHash?: string;
     rejectionReason?: string;
     decidedBy?: string;
+    auth?: { address?: string; ts?: number; signature?: string };
   };
 
   if (!id) {
@@ -163,6 +208,43 @@ export async function PATCH(req: NextRequest) {
       { status: 400 }
     );
   }
+
+  /**
+   * Read the submission before deciding anything about the request.
+   *
+   * Both branches need the stored row rather than the caller's word for it: approval
+   * recomputes the proof hash from what we saved, and rejection needs to know which
+   * business's approver has to have signed. The id alone says nothing about either.
+   */
+  const pending = await getActivity(id);
+  if (!pending) {
+    return NextResponse.json({ error: `No activity ${id}` }, { status: 404 });
+  }
+
+  if (status === "rejected") {
+    /**
+     * Rejection is the one decision with nothing on-chain behind it, and it cannot be
+     * taken back: decideActivity only updates rows that are still 'pending'
+     * (lib/store.ts) and no surface anywhere sets one back, so a rejected submission can
+     * never be approved afterwards. It used to require no authorisation at all while the
+     * row ids it needs were handed out by the GET above, which meant a stranger with
+     * curl could empty a business's whole queue and the member would simply be told they
+     * were turned down. So the approver signs a rejection the same way they sign every
+     * other off-chain business write — campaigns, tiers, rewards — and against the org
+     * the row actually belongs to, not one the caller names.
+     */
+    const ok = await requireApprover({
+      orgId: pending.orgId,
+      address: auth?.address ?? "",
+      action: ORG_ACTIONS.activityReject,
+      ts: Number(auth?.ts),
+      signature: auth?.signature ?? "",
+    });
+    if (!ok.ok) {
+      return NextResponse.json({ error: ok.reason }, { status: 401 });
+    }
+  }
+
   if (status === "approved") {
     if (!txHash) {
       // An approval without a tx hash means the chain write did not happen.
@@ -179,21 +261,21 @@ export async function PATCH(req: NextRequest) {
      * submission approved and move the leaderboard. No session is needed to close
      * that: the contract already refuses approvals from anyone but the org's
      * registered approver, so an ActivityApproved log in this receipt *is* the
-     * authorisation proof.
+     * authorisation proof. An `auth` signature is accepted here if the caller sends one
+     * — the org page signs every other write — but the receipt is what authorises this.
      *
-     * Read the submission first — the proof hash has to be recomputed from what we
-     * stored, not from anything the caller sent, or the check proves nothing.
+     * The proof hash is recomputed from the row we stored, salt included, not from
+     * anything the caller sent, or the check proves nothing. The salt is what makes it
+     * prove something per submission rather than per member: before it existed, one
+     * genuine approval receipt matched every other proofless submission by the same
+     * member under the same org.
      */
-    const pending = await getActivity(id);
-    if (!pending) {
-      return NextResponse.json({ error: `No activity ${id}` }, { status: 404 });
-    }
-
     const verdict = await verifyApprovalReceipt({
       txHash,
       orgId: pending.orgId,
       advocate: pending.advocate,
       proofUrl: pending.proofUrl,
+      proofSalt: pending.proofSalt,
     });
 
     if (!verdict.ok) {
