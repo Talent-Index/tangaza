@@ -103,7 +103,9 @@ function Approvals() {
   // a weight-1 row. Gating on the submit floor instead — which is what this screen did
   // until the queue stopped clearing — let the button go live on a balance that the
   // chain then refused to accept the approval against. Each row re-checks its own
-  // requirement before it sends, because a weight-20 approval needs twelve times this.
+  // requirement before it sends, because the gas limit carries one line per point of
+  // weight: this gate asks for 0.0124 AVAX and a weight-20 approval needs 0.0338, so a
+  // balance that lights this page up is still short of the heaviest row in the queue.
   const funds = useFundsGate(minApproveWei(1));
   // So a submission that came through a campaign says which one, right in the queue —
   // the approver shouldn't have to guess which push produced which proof.
@@ -459,6 +461,22 @@ function ApprovalRow({
   const [rejectError, setRejectError] = useState<string | null>(null);
   const { success, error: toastError } = useToast();
   const who = whoOf(item);
+  /**
+   * The account to put AVAX on, shown rather than alluded to.
+   *
+   * Every "not enough for fees" message on this row fires in a state where the account
+   * is nowhere else on screen: FundsNotice renders nothing while the page gate is
+   * satisfied (components/FundsGate.tsx), and that card is the only other surface that
+   * lists the fundable addresses. Telling a front-desk clerk to "send a little AVAX to
+   * your approver address" without saying which address that is leaves them with
+   * nothing to act on. The active account is the one that signs and pays here; the
+   * gate's first entry is the same address, and is the fallback for the moment before
+   * the wallet has resolved.
+   */
+  const fundAddress = approverAccount?.address ?? funds.entries[0]?.address;
+  const fundTarget = fundAddress
+    ? `account ${fundAddress.slice(0, 6)}…${fundAddress.slice(-4)}`
+    : "approver account";
 
   async function approve(): Promise<ApproveResult> {
     setError(null);
@@ -475,13 +493,23 @@ function ApprovalRow({
       // URL at all, so without it every referral by one ambassador hashed to the same
       // value, the recovery check below matched their first approval, and the second
       // approval sent no transaction while reporting the first one's hash as its own.
-      // Rows written before the salt column existed have none and still hash as they did.
+      // Rows written before the salt column existed have none and still hash as they did,
+      // which is why the activity type travels with the lookup too: for those older rows
+      // the hash is still only as unique as the proof URL, so comparing the type as well
+      // keeps an approval of their "Shout-out on X" from answering for their "Brought a
+      // friend". findApprovalOnChain treats it as optional, so passing it is what puts
+      // that guard in force rather than leaving it a parameter nobody fills in.
       const proofHash = proofHashOf(item.proofUrl, item.proofSalt);
-      const onChain = { orgId: BigInt(item.orgId), advocate: item.advocate, proofHash };
+      const onChain = {
+        orgId: BigInt(item.orgId),
+        advocate: item.advocate,
+        proofHash,
+        activityType: item.activityType,
+      };
 
       async function finish(txHash: string): Promise<ApproveResult> {
         // Only mark the queue item approved once the chain write has confirmed.
-        await fetch("/api/activities", {
+        const res = await fetch("/api/activities", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -491,6 +519,29 @@ function ApprovalRow({
             decidedBy: approverAccount?.address,
           }),
         });
+        /**
+         * The queue has the last word on whether this submission is approved, so read
+         * its answer before saying so. The server does not take our word for the
+         * receipt: it fetches the transaction and refuses one that reverted or that
+         * carries no matching ActivityApproved log (verifyApprovalReceipt in
+         * lib/verify.ts). When it refuses, the row is still 'pending' in the database
+         * and the ambassador's count has not moved — but this function used to ignore
+         * the response entirely, so the row was replaced by the green "✓ Approved —
+         * their count and streak just went up" card anyway and a bulk run reported
+         * "Approved 5 of 5". The approver walked away believing work had landed that
+         * had not. Nothing could revert while the gas limit was a flat 5,000,000, which
+         * is why this never showed; now that the limit is sized to measured usage it
+         * can, so the honest outcome has to reach the screen.
+         */
+        if (!res.ok) {
+          const j = (await res.json().catch(() => null)) as { error?: string } | null;
+          return fail(
+            `Avalanche took the approval (${txHash.slice(0, 10)}…) but the queue would ` +
+              `not record it: ${j?.error ?? `the server answered ${res.status}`}. This ` +
+              `submission is still waiting — pressing Approve again picks up the ` +
+              `transaction that already landed rather than approving twice.`
+          );
+        }
         success(`Approved ${item.typeLabel}`);
         onDone(txHash);
         return { ok: true, txHash };
@@ -525,8 +576,8 @@ function ApprovalRow({
       if (!funds.loading && funds.totalWei < needWei) {
         return fail(
           `Approving this one needs ${avaxLabel(needWei)} AVAX for fees and you hold ` +
-            `${formatAvax(funds.totalWei)}. Send a little AVAX to your approver address, ` +
-            `then press Approve again — nothing in the queue is lost.`
+            `${formatAvax(funds.totalWei)}. Send AVAX to your ${fundTarget}, then press ` +
+            `Approve again — nothing in the queue is lost.`
         );
       }
 
@@ -540,9 +591,17 @@ function ApprovalRow({
           Array.from({ length: count }, () => proofHash),
         ],
         // Explicit, not estimated, but sized to the entries this call actually sends —
-        // see lib/gas.ts. The flat 5,000,000 that used to sit here reserved 0.075 AVAX
-        // against a wallet the funds gate cleared at 0.001, which is why the contract
-        // has never recorded a single approval.
+        // see lib/gas.ts, where every figure is an eth_estimateGas against this contract.
+        // approveGasFor(count) is 300,000 + 30,000 per entry, and the fixed term is
+        // deliberately far more than the ~83,000 a one-entry batch measures: it carries a
+        // whole ~141,000 milestone credit mint, which lands on whichever single entry
+        // takes the advocate to their 20th approved activity. A limit fitted to the
+        // ordinary weight-1 case would therefore revert out of gas on precisely the
+        // approval the rewards model is built towards, and thirdweb sends a predefined
+        // gas value verbatim, so no estimation would rescue it. The flat 5,000,000 that
+        // used to sit here reserved 0.045 AVAX against the 9 gwei fee cap viem suggests
+        // for the next block, while the funds gate cleared any wallet holding 0.001 —
+        // which is why the contract has never recorded a single approval.
         gas: approveGasFor(count),
       });
 
@@ -603,13 +662,18 @@ function ApprovalRow({
           }
         } else if (/insufficient funds/i.test(msg)) {
           // The balance read above was stale, or the fee market moved between the read
-          // and the send. Either way the node's own wording tells a front-desk clerk
-          // nothing, so say the number and the address instead. Nothing was sent, so the
+          // and the send. Either way the node's own "insufficient funds for gas * price"
+          // tells a front-desk clerk nothing, so say the number and the account to put it
+          // on instead. The figure quoted is ours rather than the node's demand:
+          // minApproveWei prices the gas limit at a 25 gwei cap and then adds half again
+          // on top, which is several times what the chain reserves at today's 7.5 gwei
+          // base fee, so the copy promises a balance that will certainly be accepted
+          // rather than repeating the amount that was refused. Nothing was sent, so the
           // row is still pending and pressing Approve again after a top-up is safe.
           return fail(
-            `Avalanche turned the approval down for fees: it wants ${avaxLabel(minApproveWei(count))} ` +
-              `AVAX held on your approver address. Top it up and press Approve again — ` +
-              `this submission is still waiting.`
+            `Avalanche turned the approval down for fees. Hold ` +
+              `${avaxLabel(minApproveWei(count))} AVAX on your ${fundTarget} to be sure it ` +
+              `goes through, then press Approve again — this submission is still waiting.`
           );
         }
         return fail(msg);
@@ -686,8 +750,9 @@ function ApprovalRow({
   const proofIsLink = /^https?:\/\//i.test(item.proofUrl);
   const busy = isPending || waitingChain || settingUp;
   // A balance that clears the page's floor still may not cover a heavy row: the page
-  // gate is sized for a weight-1 approval and this one repeats the entry once per point
-  // of weight. Say so on the row rather than letting the approver find out by tapping.
+  // gate is sized for a weight-1 approval (0.0124 AVAX) and this one repeats the entry
+  // once per point of weight, up to 0.0338 at weight 20. Say so on the row and hold the
+  // Approve button, rather than letting the approver find out by tapping.
   const rowNeedWei = minApproveWei(entriesFor(item));
   const shortForThisRow = funds.ok && funds.totalWei < rowNeedWei;
 
@@ -782,10 +847,18 @@ function ApprovalRow({
           >
             Reject
           </Button>
+          {/*
+            shortForThisRow holds this button, not just the warning underneath it: the
+            balance is known, the requirement is known, and the send would be refused
+            before it ever reached the chain, so a button that looks live here only
+            teaches the front desk about gas by tapping. Nothing is stranded by holding
+            it — the funds gate re-reads balances every six seconds (lib/funds.ts), so a
+            top-up re-enables it without a reload, which is what the warning promises.
+          */}
           <Button
             className="w-full sm:w-auto"
             onClick={() => void approve()}
-            disabled={!canApprove || busy || rejecting || locked}
+            disabled={!canApprove || busy || rejecting || locked || shortForThisRow}
           >
             {settingUp ? (
               <>
@@ -816,8 +889,8 @@ function ApprovalRow({
         {shortForThisRow && !error ? (
           <p className="text-xs text-amber-glow">
             This one is worth +{item.weight}, so it needs {avaxLabel(rowNeedWei)} AVAX for
-            fees — you hold {formatAvax(funds.totalWei)}. Send a little AVAX to your
-            approver address and this page picks it up by itself.
+            fees — you hold {formatAvax(funds.totalWei)}. Send AVAX to your {fundTarget}{" "}
+            and this page picks it up by itself.
           </p>
         ) : null}
 
