@@ -7,6 +7,7 @@ import {
   parseEventLogs,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { REGISTRAR_GAS } from "./gas";
 import { VIEM_CHAIN } from "./viem-chain";
 import { RPC_URL } from "./rpc";
 import { TANGAZA_ABI } from "./abi";
@@ -71,13 +72,18 @@ export async function registerOrgOnChain(p: {
    * of ~7.1e13 — orders of magnitude past the block cap — which the node rejected at
    * eth_sendRawTransaction with a bare "missing or invalid parameters". registerOrg
    * writes one struct and emits one event; 400k is generous and you pay only what's used.
+   *
+   * The figure comes from lib/gas.ts so that every gas limit in the product is in one
+   * place: on mainnet a limit is what the sender's balance is reserved against, and a
+   * number that only exists at its call site is a number nobody checks when the fee
+   * market moves.
    */
   const txHash = await wallet.writeContract({
     address: CONTRACT_ADDRESS,
     abi: TANGAZA_ABI,
     functionName: "registerOrg",
     args: [p.name, p.approverAddress as `0x${string}`, BigInt(Math.floor(p.emissionCapKes))],
-    gas: 400_000n,
+    gas: REGISTRAR_GAS,
   });
 
   const receipt = await publicClient.waitForTransactionReceipt({
