@@ -363,12 +363,17 @@ export function CampaignContent({
       {/* ------------------------------------------------------------- how it works */}
       <section className="min-w-0 lg:col-start-1">
         <h2 className={HEADING}>How it works</h2>
-        <ol className="mt-5 grid gap-3 sm:grid-cols-2">
-          {STEPS.map((s, i) => (
-            <li key={s.title} className={`${PANEL} p-5`}>
-              <p className="font-mono text-xs text-crimson-500">{String(i + 1).padStart(2, "0")}</p>
-              <p className="mt-3 font-semibold">{s.title}</p>
-              <p className="mt-1.5 text-sm leading-relaxed text-mist-400">{s.body}</p>
+        <ol className="mt-5">
+          {STEPS.map((step, i) => (
+            <li key={step.title} className="relative flex gap-4 pb-5 last:pb-0">
+              {i < STEPS.length - 1 ? <span aria-hidden className="absolute top-8 bottom-0 left-4 border-l border-ink-600" /> : null}
+              <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full border border-ink-600 bg-ink-850 font-mono text-sm text-gold-text">
+                {i + 1}
+              </span>
+              <div className="pt-1">
+                <h3 className="font-semibold">{step.title}</h3>
+                <p className="mt-1 text-sm leading-relaxed text-mist-400">{step.body}</p>
+              </div>
             </li>
           ))}
         </ol>
