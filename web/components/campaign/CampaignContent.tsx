@@ -293,7 +293,7 @@ export function CampaignContent({
               const proof = PROOF_KINDS.find((p) => p.id === t.proofKind)?.label;
               const body = (
                 <>
-                  <span className="grid size-10 shrink-0 place-items-center bg-ink-700 text-lg light:rounded-lg">
+                  <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-xl bg-gold/15 text-xl sm:size-12">
                     {t.icon}
                   </span>
                   <span className="min-w-0 flex-1">
