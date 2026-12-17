@@ -228,7 +228,7 @@ export function CampaignContent({
               <Link href={`/submit?c=${c.slug}`} className={`${BTN} mt-5 w-full`}>
                 <Icon name="send" /> Submit an activity
               </Link>
-              <div className="mt-4">
+              <div className="mt-6 border-t border-dashed border-ink-600 pt-5">
                 <CampaignShareCard key={address} slug={slug} address={address} />
               </div>
             </>

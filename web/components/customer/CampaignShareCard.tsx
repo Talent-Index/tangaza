@@ -106,7 +106,7 @@ export function CampaignShareCard({
   }
 
   return (
-    <Card className="border-crimson-500/30 bg-crimson-500/5">
+    <div className="min-w-0">
       <p className="font-bold">Your referral link</p>
       <p className="mt-1 text-sm leading-relaxed text-mist-400">
         Share this link with friends to track clicks and joins. No referral code needed.
@@ -140,7 +140,7 @@ export function CampaignShareCard({
           <dd className="tabular text-xl font-bold">{link.joinCount}</dd>
         </div>
       </dl>
-    </Card>
+    </div>
   );
 }
 
@@ -169,7 +169,9 @@ export function ReferralShareGuide({
       </div>
 
       {campaignSlug && address ? (
-        <CampaignShareCard key={`${campaignSlug}:${address}`} slug={campaignSlug} address={address} />
+        <Card>
+          <CampaignShareCard key={`${campaignSlug}:${address}`} slug={campaignSlug} address={address} />
+        </Card>
       ) : (
         <Card className="bg-ink-850/60">
           <p className="text-sm text-mist-400">
