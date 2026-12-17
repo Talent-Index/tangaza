@@ -148,6 +148,16 @@ export function CampaignContent({
             ) : c.offerName}
           </p>
         ) : null}
+        <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-mist-400">
+          <span className="inline-flex items-center gap-2">
+            <Icon name="calendar" className="size-4 shrink-0 text-gold-text" />
+            {c.endsAt ? `${fmt(c.startsAt)} – ${fmt(c.endsAt)}` : `From ${fmt(c.startsAt)}, no end date`}
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <Icon name="user-check" className="size-4 shrink-0 text-gold-text" />
+            {c.participantCount} {c.participantCount === 1 ? "person" : "people"} taking part
+          </span>
+        </div>
 
         {c.coverUrl ? (
           <div className="mt-8 overflow-hidden border border-ink-700 bg-ink-900 light:rounded-xl">
@@ -233,11 +243,6 @@ export function CampaignContent({
         <section className={`${PANEL} p-6`}>
           <h2 className="font-bold">Campaign details</h2>
           <dl className="mt-4 space-y-4 text-sm">
-            <Detail
-              label="Runs"
-              value={c.endsAt ? `${fmt(c.startsAt)} → ${fmt(c.endsAt)}` : `From ${fmt(c.startsAt)}, no end date`}
-            />
-            <Detail label="Taking part" value={`${c.participantCount} ${c.participantCount === 1 ? "person" : "people"}`} />
             <Detail
               label="Recorded on"
               value={
