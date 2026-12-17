@@ -414,14 +414,17 @@ function Detail({ label, value }: { label: string; value: React.ReactNode }) {
 
 /** Copies this campaign's shareable URL — the link a business posts is this page. */
 function ShareLink({ slug }: { slug: string }) {
-  const { success } = useToast();
+  const { success, error } = useToast();
   return (
     <button
       type="button"
-      onClick={() => {
-        void navigator.clipboard
-          .writeText(`${window.location.origin}/c/${slug}`)
-          .then(() => success("Campaign link copied"));
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(`${window.location.origin}/c/${slug}`);
+          success("Campaign link copied");
+        } catch {
+          error("Could not copy the campaign link");
+        }
       }}
       className="mt-5 text-xs font-semibold text-crimson-500 underline underline-offset-4 transition hover:text-crimson-400"
     >
