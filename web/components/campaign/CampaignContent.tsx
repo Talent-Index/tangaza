@@ -334,10 +334,7 @@ export function CampaignContent({
         ) : (
           <ul className={`${PANEL} mt-5 divide-y divide-ink-700`}>
             {tiers.map((t) => {
-              const reward =
-                t.amount != null || t.rewardKind
-                  ? formatReward({ amount: t.amount, currency: t.currency, rewardKind: t.rewardKind })
-                  : null;
+              const reward = t.amount != null || t.rewardKind ? formatReward(t) : null;
               const requirement = t.engagementTypeId
                 ? `After ${t.targetCount} × ${typeLabel(t.engagementTypeId)}`
                 : `After ${t.thresholdWeight} approved ${t.thresholdWeight === 1 ? "activity" : "activities"}`;
@@ -346,20 +343,16 @@ export function CampaignContent({
                   <span className="grid size-10 shrink-0 place-items-center bg-ink-700 text-lg light:rounded-lg">
                     {t.icon}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="font-semibold">{t.name}</span>
-                      {reward ? (
-                        <span className="bg-jade-500/15 px-2 py-0.5 text-xs font-semibold text-jade-400 light:rounded-full">
-                          {reward}
-                        </span>
-                      ) : null}
-                    </span>
-                    {t.perk ? <span className="mt-1 block text-sm text-mist-400">{t.perk}</span> : null}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <h3 className="font-bold sm:text-lg">{t.name}</h3>
+                      {reward ? <Pill tone="good">{reward}</Pill> : null}
+                    </div>
+                    {t.perk ? <p className="mt-1 text-sm text-mist-400">{t.perk}</p> : null}
                     <span className="mt-1.5 block font-mono text-[11px] uppercase tracking-wider text-mist-500">
                       {requirement}
                     </span>
-                  </span>
+                  </div>
                 </li>
               );
             })}
