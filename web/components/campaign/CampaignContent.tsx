@@ -109,14 +109,6 @@ export function CampaignContent({
               <BusinessLogo src={c.orgLogoUrl} className="size-8 shrink-0 rounded-full border border-ink-600 bg-white object-cover" />
               <p className="font-mono text-xs uppercase tracking-[0.13em] text-gold-text">{c.orgName}</p>
             </div>
-              {!address && !closed ? (
-                <a
-                  href="#take-part"
-                  className="border border-ink-600 px-3 py-1 text-xs font-semibold transition hover:border-crimson-500 light:rounded-full lg:hidden"
-                >
-                  Sign in to take part
-                </a>
-              ) : null}
           </div>
           <h1 className="mt-5 max-w-[22ch] font-serif text-[2.5rem] leading-[1.05] font-semibold tracking-tight text-balance sm:text-5xl lg:text-[3.75rem]">
             {c.title}
@@ -158,6 +150,15 @@ export function CampaignContent({
             {c.participantCount} {c.participantCount === 1 ? "person" : "people"} taking part
           </span>
         </div>
+        {!closed && (!address || c.coverUrl) ? (
+          <a
+            href="#take-part"
+            className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full border border-gold-line/60 px-5 text-sm font-bold text-gold-text hover:bg-gold/10 lg:hidden"
+          >
+            {!address ? "Sign in to take part" : joined ? "Share or submit proof" : "Take part"}
+            <span aria-hidden>↓</span>
+          </a>
+        ) : null}
 
         {c.coverUrl ? <CampaignCover src={c.coverUrl} title={c.title} /> : null}
       </header>
