@@ -85,10 +85,6 @@ export function CampaignContent({
     ? all.filter((t) => c.engagementTypeIds.includes(t.id))
     : all;
   const typeLabel = (id?: string) => all.find((t) => t.id === id)?.label ?? "activity";
-  const proofLabels = [
-    ...new Set(counted.map((t) => PROOF_KINDS.find((p) => p.id === t.proofKind)?.label).filter(Boolean)),
-  ] as string[];
-
   const closed = isCampaignPast(c);
   const upcoming = isCampaignUpcoming(c);
   const canSubmit = address && joined && !closed;
@@ -261,7 +257,6 @@ export function CampaignContent({
               value={c.endsAt ? `${fmt(c.startsAt)} → ${fmt(c.endsAt)}` : `From ${fmt(c.startsAt)}, no end date`}
             />
             <Detail label="Taking part" value={`${c.participantCount} ${c.participantCount === 1 ? "person" : "people"}`} />
-            {proofLabels.length > 0 ? <Detail label="Proof accepted" value={proofLabels.join(", ")} /> : null}
             <Detail
               label="Recorded on"
               value={
@@ -299,9 +294,13 @@ export function CampaignContent({
                   <span className="min-w-0 flex-1">
                     <span className="block text-base font-bold sm:text-lg">{t.label}</span>
                     {t.blurb ? <span className="mt-1 block text-sm leading-relaxed text-mist-400">{t.blurb}</span> : null}
-                    <span className="mt-2 block font-mono text-[11px] uppercase tracking-wider text-mist-500">
-                      {proof ? `Proof: ${proof}` : null}
-                      {proof ? " · " : null}counts ×{t.weight}
+                    <span className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-mist-400">
+                      {proof ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Icon name="clipboard" className="size-3.5 shrink-0" /> {proof}
+                        </span>
+                      ) : null}
+                      <span className="rounded-md bg-ink-700/60 px-2 py-1">Counts ×{t.weight}</span>
                     </span>
                   </span>
                 </>
