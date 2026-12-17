@@ -22,7 +22,6 @@ import { PROOF_KINDS, formatReward, type EngagementType } from "@/lib/types";
  */
 const NAIROBI = "Africa/Nairobi";
 
-const MONO = "font-mono text-[11px] uppercase tracking-[0.2em]";
 const HEADING = "font-serif text-2xl font-semibold tracking-tight sm:text-3xl";
 const PANEL = "rounded-2xl border border-ink-700 bg-ink-850";
 
@@ -96,9 +95,8 @@ export function CampaignContent({
     });
 
   return (
-    <div className="animate-rise grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_22rem]">
-      {/* ----------------------------------------------------------------- hero */}
-      <header className="min-w-0 lg:col-start-1 lg:row-start-1">
+    <div className="animate-rise [overflow-wrap:anywhere]">
+      <header className={`grid items-center gap-7 border-b border-ink-600 pb-8 md:pb-10 ${c.coverUrl ? "md:grid-cols-[1.5fr_1fr] lg:gap-14" : ""}`}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-3">
             <Pill tone={closed || upcoming ? "neutral" : "good"}>
@@ -117,57 +115,48 @@ export function CampaignContent({
             {c.blurb?.trim() ||
               `Take part in ${c.title}, share what you did, and the business reviews it. Approved activity counts toward your rewards.`}
           </p>
+          {c.offerName ? (
+            <p className="mt-3 text-sm font-semibold">
+              {c.offerUrl && /^https?:\/\//i.test(c.offerUrl) ? (
+                <a
+                  href={c.offerUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-gold-text underline decoration-gold-line/50 underline-offset-4 hover:decoration-current"
+                >
+                  {c.offerName} <Icon name="external-link" className="size-3.5 shrink-0" />
+                </a>
+              ) : c.offerName}
+            </p>
+          ) : null}
+          <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-mist-400">
+            <span className="inline-flex items-center gap-2">
+              <Icon name="calendar" className="size-4 shrink-0 text-gold-text" />
+              {c.endsAt ? `${fmt(c.startsAt)} – ${fmt(c.endsAt)}` : `From ${fmt(c.startsAt)}, no end date`}
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <Icon name="user-check" className="size-4 shrink-0 text-gold-text" />
+              {c.participantCount} {c.participantCount === 1 ? "person" : "people"} taking part
+            </span>
+          </div>
+          {!closed && (!address || c.coverUrl) ? (
+            <a
+              href="#take-part"
+              className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full border border-gold-line/60 px-5 text-sm font-bold text-gold-text hover:bg-gold/10 lg:hidden"
+            >
+              {!address ? "Sign in to take part" : joined ? "Share or submit proof" : "Take part"}
+              <span aria-hidden>↓</span>
+            </a>
+          ) : null}
         </div>
-
-        {goal ? (
-          <section className={`${PANEL} p-5`}>
-            <h2 className="text-lg font-semibold leading-snug">{goal}</h2>
-            <GoalProgress campaign={c} className="mt-3" />
-          </section>
-        ) : null}
-
-        {c.offerName ? (
-          <p className="mt-3 text-sm font-semibold">
-            {c.offerUrl && /^https?:\/\//i.test(c.offerUrl) ? (
-              <a
-                href={c.offerUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-gold-text underline decoration-gold-line/50 underline-offset-4 hover:decoration-current"
-              >
-                {c.offerName} <Icon name="external-link" className="size-3.5 shrink-0" />
-              </a>
-            ) : c.offerName}
-          </p>
-        ) : null}
-        <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-mist-400">
-          <span className="inline-flex items-center gap-2">
-            <Icon name="calendar" className="size-4 shrink-0 text-gold-text" />
-            {c.endsAt ? `${fmt(c.startsAt)} – ${fmt(c.endsAt)}` : `From ${fmt(c.startsAt)}, no end date`}
-          </span>
-          <span className="inline-flex items-center gap-2">
-            <Icon name="user-check" className="size-4 shrink-0 text-gold-text" />
-            {c.participantCount} {c.participantCount === 1 ? "person" : "people"} taking part
-          </span>
-        </div>
-        {!closed && (!address || c.coverUrl) ? (
-          <a
-            href="#take-part"
-            className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full border border-gold-line/60 px-5 text-sm font-bold text-gold-text hover:bg-gold/10 lg:hidden"
-          >
-            {!address ? "Sign in to take part" : joined ? "Share or submit proof" : "Take part"}
-            <span aria-hidden>↓</span>
-          </a>
-        ) : null}
-
         {c.coverUrl ? <CampaignCover src={c.coverUrl} title={c.title} /> : null}
       </header>
 
-      {/* ------------------------------------------------------------- sidebar */}
-      <aside className="min-w-0 space-y-4 lg:col-start-2 lg:row-span-4 lg:row-start-1 lg:self-start lg:sticky lg:top-6">
-        <section id="take-part" className={`${PANEL} scroll-mt-6 p-6`}>
-          <p className={`${MONO} text-crimson-500`}>Your next step</p>
-
+      <div className="mt-8 grid items-start gap-8 lg:mt-10 lg:grid-cols-[minmax(0,1fr)_23rem] lg:gap-12">
+        <aside
+          id="take-part"
+          className={`${PANEL} min-w-0 scroll-mt-6 border-t-4 border-t-gold p-5 shadow-[0_12px_36px_-22px_rgb(77_46_7/0.4)] sm:p-6 lg:sticky lg:top-6 lg:col-start-2 lg:row-start-1`}
+        >
           {closed ? (
             <>
               <h2 className={HEADING}>Campaign closed</h2>
@@ -218,116 +207,122 @@ export function CampaignContent({
               <ErrorNote>{error}</ErrorNote>
             </div>
           ) : null}
-        </section>
-      </aside>
+        </aside>
 
-      {/* ------------------------------------------------------- ways to take part */}
-      <section className="min-w-0 lg:col-start-1">
-        <h2 className={HEADING}>Ways to take part</h2>
-        {counted.length === 0 ? (
-          <p className={`${PANEL} mt-4 p-5 text-sm text-mist-500`}>
-            {engagementsLoading ? "Loading…" : "The business hasn’t set what counts yet. Check back soon."}
-          </p>
-        ) : (
-          <ul className="mt-4 space-y-3">
-            {counted.map((t) => {
-              const proof = PROOF_KINDS.find((p) => p.id === t.proofKind)?.label;
-              const body = (
-                <>
-                  <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-xl bg-gold/15 text-xl sm:size-12">
-                    {t.icon}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-base font-bold sm:text-lg">{t.label}</span>
-                    {t.blurb ? <span className="mt-1 block text-sm leading-relaxed text-mist-400">{t.blurb}</span> : null}
-                    <span className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-mist-400">
-                      {proof ? (
-                        <span className="inline-flex items-center gap-1.5">
-                          <Icon name="clipboard" className="size-3.5 shrink-0" /> {proof}
+        <div className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1">
+          {goal ? (
+            <section className={`${PANEL} p-5`}>
+              <h2 className="text-lg font-semibold leading-snug">{goal}</h2>
+              <GoalProgress campaign={c} className="mt-3" />
+            </section>
+          ) : null}
+
+          <section>
+            <h2 className={HEADING}>Ways to take part</h2>
+            {counted.length === 0 ? (
+              <p className={`${PANEL} mt-4 p-5 text-sm text-mist-500`}>
+                {engagementsLoading ? "Loading…" : "The business hasn’t set what counts yet. Check back soon."}
+              </p>
+            ) : (
+              <ul className="mt-4 space-y-3">
+                {counted.map((t) => {
+                  const proof = PROOF_KINDS.find((p) => p.id === t.proofKind)?.label;
+                  const body = (
+                    <>
+                      <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-xl bg-gold/15 text-xl sm:size-12">
+                        {t.icon}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-base font-bold sm:text-lg">{t.label}</span>
+                        {t.blurb ? <span className="mt-1 block text-sm leading-relaxed text-mist-400">{t.blurb}</span> : null}
+                        <span className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-mist-400">
+                          {proof ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Icon name="clipboard" className="size-3.5 shrink-0" /> {proof}
+                            </span>
+                          ) : null}
+                          <span className="rounded-md bg-ink-700/60 px-2 py-1">Counts ×{t.weight}</span>
                         </span>
-                      ) : null}
-                      <span className="rounded-md bg-ink-700/60 px-2 py-1">Counts ×{t.weight}</span>
-                    </span>
-                  </span>
-                </>
-              );
-              const cls = `${PANEL} flex items-start gap-3 p-4 sm:gap-4 sm:p-5`;
-              return (
-                <li key={t.id}>
-                  {canSubmit ? (
-                    <Link href={`/submit?c=${c.slug}`} className={`${cls} group transition hover:border-gold-line hover:shadow-sm`}>
-                      {body}
-                      <Icon name="chevron-right" className="size-5 shrink-0 self-center text-gold-text transition-transform group-hover:translate-x-1" />
-                    </Link>
-                  ) : (
-                    <div className={cls}>{body}</div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                      </span>
+                    </>
+                  );
+                  const cls = `${PANEL} flex items-start gap-3 p-4 sm:gap-4 sm:p-5`;
+                  return (
+                    <li key={t.id}>
+                      {canSubmit ? (
+                        <Link href={`/submit?c=${c.slug}`} className={`${cls} group transition hover:border-gold-line hover:shadow-sm`}>
+                          {body}
+                          <Icon name="chevron-right" className="size-5 shrink-0 self-center text-gold-text transition-transform group-hover:translate-x-1" />
+                        </Link>
+                      ) : (
+                        <div className={cls}>{body}</div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
 
-      {/* ------------------------------------------------------------ what you earn */}
-      <section className="min-w-0 lg:col-start-1">
-        <h2 className={HEADING}>What you can earn</h2>
-        {tiers === null ? null : tiers.length === 0 ? (
-          <p className={`${PANEL} mt-4 p-5 text-sm leading-relaxed text-mist-400`}>
-            {c.orgName} hasn&rsquo;t published its rewards yet. Everything they approve is still
-            recorded, so nothing you do is lost.
-          </p>
-        ) : (
-          <ul className="mt-4 space-y-3">
-            {tiers.map((t) => {
-              const reward = t.amount != null || t.rewardKind ? formatReward(t) : null;
-              const requirement = t.engagementTypeId
-                ? `After ${t.targetCount} × ${typeLabel(t.engagementTypeId)}`
-                : `After ${t.thresholdWeight} approved ${t.thresholdWeight === 1 ? "activity" : "activities"}`;
-              return (
-                <li key={t.id} className="flex overflow-hidden rounded-2xl border border-gold-line/40 bg-gold/5">
-                  <span aria-hidden className="grid w-16 shrink-0 place-items-center border-r border-dashed border-gold-line/50 bg-gold/15 text-3xl sm:w-24 sm:text-4xl">
-                    {t.icon || <Icon name="gift" className="size-7 text-gold-text" />}
+          <section>
+            <h2 className={HEADING}>What you can earn</h2>
+            {tiers === null ? null : tiers.length === 0 ? (
+              <p className={`${PANEL} mt-4 p-5 text-sm leading-relaxed text-mist-400`}>
+                {c.orgName} hasn&rsquo;t published its rewards yet. Everything they approve is still
+                recorded, so nothing you do is lost.
+              </p>
+            ) : (
+              <ul className="mt-4 space-y-3">
+                {tiers.map((t) => {
+                  const reward = t.amount != null || t.rewardKind ? formatReward(t) : null;
+                  const requirement = t.engagementTypeId
+                    ? `After ${t.targetCount} × ${typeLabel(t.engagementTypeId)}`
+                    : `After ${t.thresholdWeight} approved ${t.thresholdWeight === 1 ? "activity" : "activities"}`;
+                  return (
+                    <li key={t.id} className="flex overflow-hidden rounded-2xl border border-gold-line/40 bg-gold/5">
+                      <span aria-hidden className="grid w-16 shrink-0 place-items-center border-r border-dashed border-gold-line/50 bg-gold/15 text-3xl sm:w-24 sm:text-4xl">
+                        {t.icon || <Icon name="gift" className="size-7 text-gold-text" />}
+                      </span>
+                      <div className="min-w-0 flex-1 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <h3 className="font-bold sm:text-lg">{t.name}</h3>
+                          {reward ? <Pill tone="good">{reward}</Pill> : null}
+                        </div>
+                        {t.perk ? <p className="mt-1 text-sm text-mist-400">{t.perk}</p> : null}
+                        <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-gold-text">
+                          <Icon name="gift" className="size-4 shrink-0" /> {requirement}
+                        </p>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          <section>
+            <h2 className={HEADING}>How it works</h2>
+            <ol className="mt-5">
+              {STEPS.map((step, i) => (
+                <li key={step.title} className="relative flex gap-4 pb-5 last:pb-0">
+                  {i < STEPS.length - 1 ? <span aria-hidden className="absolute top-8 bottom-0 left-4 border-l border-ink-600" /> : null}
+                  <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full border border-ink-600 bg-ink-850 font-mono text-sm text-gold-text">
+                    {i + 1}
                   </span>
-                  <div className="min-w-0 flex-1 p-4 sm:p-5">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <h3 className="font-bold sm:text-lg">{t.name}</h3>
-                      {reward ? <Pill tone="good">{reward}</Pill> : null}
-                    </div>
-                    {t.perk ? <p className="mt-1 text-sm text-mist-400">{t.perk}</p> : null}
-                    <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-gold-text">
-                      <Icon name="gift" className="size-4 shrink-0" /> {requirement}
-                    </p>
+                  <div className="pt-1">
+                    <h3 className="font-semibold">{step.title}</h3>
+                    <p className="mt-1 text-sm leading-relaxed text-mist-400">{step.body}</p>
                   </div>
                 </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      {/* ------------------------------------------------------------- how it works */}
-      <section className="min-w-0 lg:col-start-1">
-        <h2 className={HEADING}>How it works</h2>
-        <ol className="mt-5">
-          {STEPS.map((step, i) => (
-            <li key={step.title} className="relative flex gap-4 pb-5 last:pb-0">
-              {i < STEPS.length - 1 ? <span aria-hidden className="absolute top-8 bottom-0 left-4 border-l border-ink-600" /> : null}
-              <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full border border-ink-600 bg-ink-850 font-mono text-sm text-gold-text">
-                {i + 1}
-              </span>
-              <div className="pt-1">
-                <h3 className="font-semibold">{step.title}</h3>
-                <p className="mt-1 text-sm leading-relaxed text-mist-400">{step.body}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-        <p className="mt-5 flex items-start gap-2 text-sm text-mist-500">
-          <Icon name="clipboard" className="mt-0.5 size-4 shrink-0" />
-          Only submit genuine activities the business can verify.
-        </p>
-      </section>
+              ))}
+            </ol>
+            <p className="mt-5 flex items-start gap-2 text-sm text-mist-500">
+              <Icon name="clipboard" className="mt-0.5 size-4 shrink-0" />
+              Only submit genuine activities the business can verify.
+            </p>
+          </section>
+        </div>
+      </div>
 
       <footer className="mt-9 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-ink-700 pt-4 text-xs text-mist-500">
         <a
