@@ -25,8 +25,6 @@ const NAIROBI = "Africa/Nairobi";
 const MONO = "font-mono text-[11px] uppercase tracking-[0.2em]";
 const HEADING = "font-serif text-2xl font-semibold tracking-tight sm:text-3xl";
 const PANEL = "rounded-2xl border border-ink-700 bg-ink-850";
-const BTN =
-  "inline-flex items-center justify-center gap-2 bg-crimson-500 px-6 py-3.5 text-sm font-bold text-white transition hover:bg-crimson-400 disabled:opacity-50 light:rounded-lg";
 
 export interface Tier {
   id: string;
@@ -227,19 +225,13 @@ export function CampaignContent({
             </>
           ) : (
             <>
-              <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">Join in.</h2>
-              <p className="mt-3 text-sm leading-relaxed text-mist-400">
-                Joining lets the business know you&rsquo;re taking part. What you earn depends on
-                what gets approved.
+              <h2 className={HEADING}>Ready to take part?</h2>
+              <p className="mt-2 text-sm leading-relaxed text-mist-400">
+                Join to let the business know you&rsquo;re taking part. Approved activities count toward your rewards.
               </p>
-              <button
-                type="button"
-                onClick={join}
-                disabled={joining || checkingJoined}
-                className={`${BTN} mt-5 w-full`}
-              >
+              <Button onClick={join} disabled={joining || checkingJoined} className="mt-5 w-full">
                 {checkingJoined ? "Checking…" : joining ? "Joining…" : "Join this campaign"}
-              </button>
+              </Button>
             </>
           )}
           {error ? (
