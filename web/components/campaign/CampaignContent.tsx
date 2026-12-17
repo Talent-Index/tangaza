@@ -23,8 +23,7 @@ import { PROOF_KINDS, formatReward, type EngagementType } from "@/lib/types";
 const NAIROBI = "Africa/Nairobi";
 
 const MONO = "font-mono text-[11px] uppercase tracking-[0.2em]";
-// Square hairline panels in the dark look; rounded paper cards in the light look.
-const PANEL = "border border-ink-700 bg-ink-850 light:rounded-xl light:shadow-sm";
+const PANEL = "rounded-2xl border border-ink-700 bg-ink-850";
 const BTN =
   "inline-flex items-center justify-center gap-2 bg-crimson-500 px-6 py-3.5 text-sm font-bold text-white transition hover:bg-crimson-400 disabled:opacity-50 light:rounded-lg";
 
