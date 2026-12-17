@@ -23,6 +23,7 @@ import { PROOF_KINDS, formatReward, type EngagementType } from "@/lib/types";
 const NAIROBI = "Africa/Nairobi";
 
 const MONO = "font-mono text-[11px] uppercase tracking-[0.2em]";
+const HEADING = "font-serif text-2xl font-semibold tracking-tight sm:text-3xl";
 const PANEL = "rounded-2xl border border-ink-700 bg-ink-850";
 const BTN =
   "inline-flex items-center justify-center gap-2 bg-crimson-500 px-6 py-3.5 text-sm font-bold text-white transition hover:bg-crimson-400 disabled:opacity-50 light:rounded-lg";
@@ -281,8 +282,7 @@ export function CampaignContent({
 
       {/* ------------------------------------------------------- ways to take part */}
       <section className="min-w-0 lg:col-start-1">
-        <p className={`${MONO} text-crimson-500`}>What counts</p>
-        <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">Ways to take part</h2>
+        <h2 className={HEADING}>Ways to take part</h2>
         {counted.length === 0 ? (
           <p className={`${PANEL} mt-5 p-5 text-sm text-mist-500`}>
             {engagementsLoading ? "Loading…" : "The business hasn’t set what counts yet. Check back soon."}
@@ -370,8 +370,7 @@ export function CampaignContent({
 
       {/* ------------------------------------------------------------- how it works */}
       <section className="min-w-0 lg:col-start-1">
-        <p className={`${MONO} text-crimson-500`}>The process</p>
-        <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">How it works</h2>
+        <h2 className={HEADING}>How it works</h2>
         <ol className="mt-5 grid gap-3 sm:grid-cols-2">
           {STEPS.map((s, i) => (
             <li key={s.title} className={`${PANEL} p-5`}>
