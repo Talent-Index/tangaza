@@ -90,8 +90,9 @@ export function CampaignShareCard({
         text: "Open my link to join — it credits me when you do.",
         url,
       });
-    } catch {
-      toastError("Could not share the link");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      toastError("Could not share the link. Try copying it instead.");
     }
   }
 
