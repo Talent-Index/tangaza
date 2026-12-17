@@ -137,20 +137,17 @@ export function CampaignContent({
         ) : null}
 
         {c.offerName ? (
-          <p className="mt-4 max-w-xl break-words text-sm text-mist-400">
-            {c.goalTarget ? "What it\u2019s about: " : "About: "}
+          <p className="mt-3 text-sm font-semibold">
             {c.offerUrl && /^https?:\/\//i.test(c.offerUrl) ? (
               <a
                 href={c.offerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-semibold text-mist-100 underline underline-offset-4 hover:text-crimson-500"
+                className="inline-flex items-center gap-1.5 text-gold-text underline decoration-gold-line/50 underline-offset-4 hover:decoration-current"
               >
-                {c.offerName} <Icon name="external-link" className="size-3" />
+                {c.offerName} <Icon name="external-link" className="size-3.5 shrink-0" />
               </a>
-            ) : (
-              <span className="font-semibold text-mist-100">{c.offerName}</span>
-            )}
+            ) : c.offerName}
           </p>
         ) : null}
 
