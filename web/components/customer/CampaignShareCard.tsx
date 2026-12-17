@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Icon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import { Button, Card, Spinner } from "@/components/ui";
 
@@ -82,19 +83,22 @@ export function CampaignShareCard({
     );
   }
 
-  async function share() {
-    if (!link) return;
+  async function share(url: string) {
     try {
-      if (navigator.share) {
-        await navigator.share({
-          title: "Join me on this campaign",
-          text: "Open my link to join — it credits me when you do.",
-          url: link.url,
-        });
-        return;
-      }
-      await navigator.clipboard.writeText(link.url);
-      success("Link copied — send it to who you are referring");
+      await navigator.share({
+        title: "Join me on this campaign",
+        text: "Open my link to join — it credits me when you do.",
+        url,
+      });
+    } catch {
+      toastError("Could not share the link");
+    }
+  }
+
+  async function copy(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      success("Personal link copied");
     } catch {
       toastError("Could not copy the link");
     }
@@ -110,10 +114,21 @@ export function CampaignShareCard({
         <code className="min-w-0 flex-1 text-xs text-mist-300 select-all [overflow-wrap:anywhere]">
           {link.url.replace(/^https?:\/\//, "")}
         </code>
-        <Button type="button" onClick={share}>
-          Share link
-        </Button>
+        <button
+          type="button"
+          onClick={() => copy(link.url)}
+          aria-label="Copy referral link"
+          title="Copy referral link"
+          className="grid size-11 shrink-0 place-items-center rounded-lg bg-gold/15 text-gold-text transition hover:bg-gold/25"
+        >
+          <Icon name="copy" className="size-5" />
+        </button>
       </div>
+      {typeof navigator.share === "function" ? (
+        <Button variant="ghost" className="mt-3 w-full" onClick={() => share(link.url)}>
+          <Icon name="send" /> Share link
+        </Button>
+      ) : null}
       <dl className="mt-4 grid grid-cols-2 divide-x divide-ink-700 text-center">
         <div>
           <dt className="text-xs text-mist-400">Link clicks</dt>
