@@ -201,12 +201,11 @@ export function CampaignContent({
             </>
           ) : !address ? (
             <>
-              <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">Come on in.</h2>
-              <p className="mt-3 mb-5 text-sm leading-relaxed text-mist-400">
-                Sign in to take part and submit activity for the business to review. No seed
-                phrase, no fees — your social login is your account.
+              <h2 className={HEADING}>Sign in to take part</h2>
+              <p className="mt-2 mb-5 text-sm leading-relaxed text-mist-400">
+                Join the campaign and submit activities for review.
               </p>
-              <SignIn />
+              <SignIn embedded />
             </>
           ) : canSubmit ? (
             <>
