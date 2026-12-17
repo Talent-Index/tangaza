@@ -349,9 +349,9 @@ export function CampaignContent({
                       {reward ? <Pill tone="good">{reward}</Pill> : null}
                     </div>
                     {t.perk ? <p className="mt-1 text-sm text-mist-400">{t.perk}</p> : null}
-                    <span className="mt-1.5 block font-mono text-[11px] uppercase tracking-wider text-mist-500">
-                      {requirement}
-                    </span>
+                    <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-gold-text">
+                      <Icon name="gift" className="size-4 shrink-0" /> {requirement}
+                    </p>
                   </div>
                 </li>
               );
