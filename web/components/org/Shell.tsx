@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useActiveAccount, useIsAutoConnecting } from "thirdweb/react";
 import { BusinessLogo } from "@/components/BusinessLogo";
+import { CopyField } from "@/components/CopyField";
 import { SignIn } from "@/components/customer/SignIn";
 import { OrgMobileTabs } from "@/components/org/MobileTabs";
 import {
@@ -515,11 +516,23 @@ function NoBusinessYet({
             </Link>
           </>
         )}
-        <p className="mt-6 text-xs text-mist-500">
-          Signed in as <code className="tabular">{shortAddress(address)}</code>. Every
-          login mints its own account, so if you pledged with a different one, sign out
-          and back in with that.
-        </p>
+        {/*
+         * The full address, copyable — not the shortened label.
+         *
+         * A wallet with no org never reaches /org/account (this component replaces every
+         * /org/* route for a visitor), so this screen is the only place it can read its
+         * own address. The thing people need it for — telling whoever registers the
+         * business which account to name as approver, or handing it over to be funded —
+         * is impossible with an ellipsis in the middle.
+         */}
+        <div className="mt-6 text-left">
+          <p className="text-xs text-mist-500">
+            Signed in as the wallet below. Every login mints its own account, so if you
+            pledged with a different one, sign out and back in with that. If someone is
+            registering the business for you, this is the address they need.
+          </p>
+          <CopyField value={address} label="Copy your wallet address" className="mt-2" />
+        </div>
         <div className="mt-4">
           <Button type="button" variant="danger" onClick={signOut}>
             Sign out

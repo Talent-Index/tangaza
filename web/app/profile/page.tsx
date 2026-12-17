@@ -7,6 +7,7 @@ import {
   useActiveWallet,
   useDisconnect,
 } from "thirdweb/react";
+import { CopyField } from "@/components/CopyField";
 import { CustomerShell } from "@/components/customer/Shell";
 import { SignIn } from "@/components/customer/SignIn";
 import { ThemeToggle, useTheme } from "@/components/theme";
@@ -273,6 +274,17 @@ function ProfileForm({ address }: { address: string }) {
                     {shortAddress(address)}
                   </a>
                 }
+              />
+              {/*
+               * In full, and copyable. The row above links to Snowtrace, which needs the
+               * short form to stay on one line — but a member asked to prove which
+               * account earned a reward, or to be paid, has to be able to hand the whole
+               * address over, and an ellipsis cannot be retyped.
+               */}
+              <CopyField
+                value={address}
+                label="Copy your account address"
+                className="pt-1"
               />
             </Card>
           </section>

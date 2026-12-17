@@ -5,6 +5,7 @@ import { initialsFrom } from "@/lib/identity";
 import { useBusinessDetails, useCredentialEmail, useDisplayName } from "@/lib/hooks";
 import { useOrgSignOut } from "@/lib/org-sign-out";
 import { describeLocation, describeSocials } from "@/lib/types";
+import { CopyField } from "@/components/CopyField";
 import { OrgShell, useOrgAccessContext } from "@/components/org/Shell";
 import { ThemeToggle, useTheme } from "@/components/theme";
 import { Button, Card, SectionTitle } from "@/components/ui";
@@ -73,6 +74,20 @@ function AccountSettings() {
                     {shortAddress(account.address)}
                   </a>
                 }
+              />
+              {/*
+               * The same address again, in full and copyable.
+               *
+               * The row above is a Snowtrace link, so it has to stay short to sit on one
+               * line — and short is exactly the wrong form when the address has to be
+               * sent to someone: to be registered as this business's on-chain approver,
+               * to be funded with AVAX for gas, or to be checked against the approver
+               * the contract already has.
+               */}
+              <CopyField
+                value={account.address}
+                label="Copy your wallet address"
+                className="pt-1"
               />
               {CONTRACT_ADDRESS ? (
                 <DetailRow
