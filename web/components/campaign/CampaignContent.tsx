@@ -338,9 +338,9 @@ export function CampaignContent({
                 t.amount != null || t.rewardKind
                   ? formatReward({ amount: t.amount, currency: t.currency, rewardKind: t.rewardKind })
                   : null;
-              const goal = t.engagementTypeId
+              const requirement = t.engagementTypeId
                 ? `After ${t.targetCount} × ${typeLabel(t.engagementTypeId)}`
-                : `After ${t.thresholdWeight} approved activities`;
+                : `After ${t.thresholdWeight} approved ${t.thresholdWeight === 1 ? "activity" : "activities"}`;
               return (
                 <li key={t.id} className="flex items-start gap-4 p-5">
                   <span className="grid size-10 shrink-0 place-items-center bg-ink-700 text-lg light:rounded-lg">
@@ -357,7 +357,7 @@ export function CampaignContent({
                     </span>
                     {t.perk ? <span className="mt-1 block text-sm text-mist-400">{t.perk}</span> : null}
                     <span className="mt-1.5 block font-mono text-[11px] uppercase tracking-wider text-mist-500">
-                      {goal}
+                      {requirement}
                     </span>
                   </span>
                 </li>
