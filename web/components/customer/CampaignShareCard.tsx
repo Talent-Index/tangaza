@@ -106,8 +106,8 @@ export function CampaignShareCard({
       <p className="mt-1 text-sm leading-relaxed text-mist-400">
         Share this link with friends to track clicks and joins. No referral code needed.
       </p>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <code className="tabular min-w-0 flex-1 truncate rounded-lg border border-ink-700 bg-ink-850 px-2 py-1.5 text-xs text-mist-300">
+      <div className="mt-3 flex items-center gap-2 rounded-xl border border-ink-600 bg-ink-900 py-1 pr-1 pl-3">
+        <code className="min-w-0 flex-1 text-xs text-mist-300 select-all [overflow-wrap:anywhere]">
           {link.url.replace(/^https?:\/\//, "")}
         </code>
         <Button type="button" onClick={share}>
