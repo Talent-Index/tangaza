@@ -297,8 +297,8 @@ export function CampaignContent({
                     {t.icon}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block font-semibold">{t.label}</span>
-                    {t.blurb ? <span className="mt-1 block text-sm leading-snug text-mist-400">{t.blurb}</span> : null}
+                    <span className="block text-base font-bold sm:text-lg">{t.label}</span>
+                    {t.blurb ? <span className="mt-1 block text-sm leading-relaxed text-mist-400">{t.blurb}</span> : null}
                     <span className="mt-2 block font-mono text-[11px] uppercase tracking-wider text-mist-500">
                       {proof ? `Proof: ${proof}` : null}
                       {proof ? " · " : null}counts ×{t.weight}
