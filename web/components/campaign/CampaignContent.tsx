@@ -86,6 +86,7 @@ export function CampaignContent({
   const closed = isCampaignPast(c);
   const upcoming = isCampaignUpcoming(c);
   const canSubmit = address && joined && !closed;
+  const goal = goalSentence(c, c.orgName);
   const fmt = (iso: string) =>
     new Date(iso).toLocaleDateString("en-GB", {
       day: "numeric",
@@ -126,14 +127,11 @@ export function CampaignContent({
           </p>
         </div>
 
-        {goalSentence(c, c.orgName) ? (
-          <div className={`${PANEL} mt-6 max-w-xl p-4 sm:p-5`}>
-            <p className={`${MONO} text-crimson-500`}>The goal</p>
-            <p className="mt-2 break-words text-lg font-semibold leading-snug">
-              {goalSentence(c, c.orgName)}
-            </p>
+        {goal ? (
+          <section className={`${PANEL} p-5`}>
+            <h2 className="text-lg font-semibold leading-snug">{goal}</h2>
             <GoalProgress campaign={c} className="mt-3" />
-          </div>
+          </section>
         ) : null}
 
         {c.offerName ? (
