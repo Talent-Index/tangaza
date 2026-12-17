@@ -7,10 +7,10 @@ import { SignIn } from "@/components/customer/SignIn";
 import { GoalProgress } from "@/components/goal/GoalProgress";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/toast";
-import { ErrorNote } from "@/components/ui";
+import { ErrorNote, Pill } from "@/components/ui";
 import { addressUrl } from "@/lib/chain";
 import { CONTRACT_ADDRESS } from "@/lib/client";
-import { goalSentence } from "@/lib/campaigns";
+import { goalSentence, isCampaignPast, isCampaignUpcoming } from "@/lib/campaigns";
 import { shortAddress } from "@/lib/format";
 import type { CampaignWithOrg } from "@/lib/hooks";
 import { PROOF_KINDS, formatReward, type EngagementType } from "@/lib/types";
@@ -89,8 +89,8 @@ export function CampaignContent({
     ...new Set(counted.map((t) => PROOF_KINDS.find((p) => p.id === t.proofKind)?.label).filter(Boolean)),
   ] as string[];
 
-  const ended = c.endsAt ? new Date(c.endsAt).getTime() < Date.now() : false;
-  const closed = !c.active || ended;
+  const closed = isCampaignPast(c);
+  const upcoming = isCampaignUpcoming(c);
   const fmt = (iso: string) =>
     new Date(iso).toLocaleDateString("en-GB", {
       day: "numeric",
@@ -113,15 +113,10 @@ export function CampaignContent({
           <div className={c.orgLogoUrl ? "min-w-0 flex-1" : undefined}>
             <div className="flex flex-wrap items-center gap-3">
               <p className={`${MONO} text-crimson-500`}>Campaign · {c.orgName}</p>
-              {closed ? (
-                <span className="border border-ink-600 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-mist-400 light:rounded-full">
-                  Closed
-                </span>
-              ) : (
-                <span className="border border-jade-500/50 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-jade-400 light:rounded-full">
-                  Live
-                </span>
-              )}
+              <Pill tone={closed || upcoming ? "neutral" : "good"}>
+                <span className="size-1.5 rounded-full bg-current" />
+                {closed ? "Closed" : upcoming ? "Upcoming" : "Live"}
+              </Pill>
               {!address && !closed ? (
                 <a
                   href="#take-part"
