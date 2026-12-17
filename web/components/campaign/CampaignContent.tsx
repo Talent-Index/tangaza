@@ -209,14 +209,18 @@ export function CampaignContent({
             </>
           ) : canSubmit ? (
             <>
-              <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">You&rsquo;re in.</h2>
-              <p className="mt-3 text-sm leading-relaxed text-mist-400">
-                Do any of the actions on this page, then submit your proof. It counts toward this
-                campaign and your rewards.
+              <h2 className={`${HEADING} flex items-center gap-3`}>
+                <span className="grid size-8 place-items-center rounded-full bg-ok-bg text-ok">
+                  <Icon name="check" className="size-5" />
+                </span>
+                You&rsquo;re in
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-mist-400">
+                Complete an activity and send your proof. Approved activities count toward your rewards.
               </p>
-              <Link href={`/submit?c=${c.slug}`} className={`${BTN} mt-5 w-full`}>
+              <Button href={`/submit?c=${c.slug}`} className="mt-5 w-full">
                 <Icon name="send" /> Submit an activity
-              </Link>
+              </Button>
               <div className="mt-6 border-t border-dashed border-ink-600 pt-5">
                 <CampaignShareCard key={address} slug={slug} address={address} />
               </div>
