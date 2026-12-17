@@ -91,6 +91,7 @@ export function CampaignContent({
 
   const closed = isCampaignPast(c);
   const upcoming = isCampaignUpcoming(c);
+  const canSubmit = address && joined && !closed;
   const fmt = (iso: string) =>
     new Date(iso).toLocaleDateString("en-GB", {
       day: "numeric",
@@ -213,7 +214,7 @@ export function CampaignContent({
               </p>
               <SignIn />
             </>
-          ) : joined ? (
+          ) : canSubmit ? (
             <>
               <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">You&rsquo;re in.</h2>
               <p className="mt-3 text-sm leading-relaxed text-mist-400">
@@ -309,7 +310,7 @@ export function CampaignContent({
               const cls = `${PANEL} flex gap-4 p-5 transition`;
               return (
                 <li key={t.id}>
-                  {address && joined && !closed ? (
+                  {canSubmit ? (
                     <Link href={`/submit?c=${c.slug}`} className={`${cls} hover:border-crimson-500`}>
                       {body}
                     </Link>
