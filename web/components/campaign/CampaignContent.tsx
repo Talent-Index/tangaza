@@ -229,7 +229,7 @@ export function CampaignContent({
                 <Icon name="send" /> Submit an activity
               </Link>
               <div className="mt-4">
-                <CampaignShareCard slug={slug} address={address} />
+                <CampaignShareCard key={address} slug={slug} address={address} />
               </div>
             </>
           ) : (

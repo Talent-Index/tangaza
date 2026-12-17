@@ -169,7 +169,7 @@ export function ReferralShareGuide({
       </div>
 
       {campaignSlug && address ? (
-        <CampaignShareCard slug={campaignSlug} address={address} />
+        <CampaignShareCard key={`${campaignSlug}:${address}`} slug={campaignSlug} address={address} />
       ) : (
         <Card className="bg-ink-850/60">
           <p className="text-sm text-mist-400">
