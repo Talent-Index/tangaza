@@ -239,26 +239,6 @@ export function CampaignContent({
             </div>
           ) : null}
         </section>
-
-        <section className={`${PANEL} p-6`}>
-          <h2 className="font-bold">Campaign details</h2>
-          <dl className="mt-4 space-y-4 text-sm">
-            <Detail
-              label="Recorded on"
-              value={
-                <a
-                  href={addressUrl(CONTRACT_ADDRESS)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 underline underline-offset-4 hover:text-crimson-500"
-                >
-                  Avalanche · {shortAddress(CONTRACT_ADDRESS)} <Icon name="external-link" className="size-3" />
-                </a>
-              }
-            />
-          </dl>
-          <ShareLink slug={c.slug} />
-        </section>
       </aside>
 
       {/* ------------------------------------------------------- ways to take part */}
@@ -368,21 +348,22 @@ export function CampaignContent({
           Only submit genuine activities the business can verify.
         </p>
       </section>
+
+      <footer className="mt-9 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-ink-700 pt-4 text-xs text-mist-500">
+        <a
+          href={addressUrl(CONTRACT_ADDRESS)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex min-h-11 items-center gap-1.5 hover:text-gold-text"
+        >
+          Recorded on Avalanche · {shortAddress(CONTRACT_ADDRESS)} <Icon name="external-link" className="size-3" />
+        </a>
+        <ShareLink slug={c.slug} />
+      </footer>
     </div>
   );
 }
 
-
-function Detail({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div>
-      <dt className="font-mono text-[11px] uppercase tracking-[0.18em] text-mist-500">{label}</dt>
-      <dd className="mt-1 leading-snug">{value}</dd>
-    </div>
-  );
-}
-
-/** Copies this campaign's shareable URL — the link a business posts is this page. */
 function ShareLink({ slug }: { slug: string }) {
   const { success, error } = useToast();
   return (
