@@ -107,11 +107,11 @@ function SignedOut() {
               For businesses
             </p>
             <h2 className="poster mt-4 max-w-md text-5xl">
-              Reward the people who bring you <span className="text-gold-text">new customers.</span>
+              Grow with the people who <span className="text-gold-text">care about your business.</span>
             </h2>
             <p className="mt-5 max-w-md text-sm leading-relaxed text-mist-400">
-              Choose what you&apos;ll give and let your customers earn it. Nothing to pay
-              today. Set a target. When you hit it, you decide the reward.
+              Tell us where customers find you and what you would like to offer them.
+              Then create a campaign with its own goal, activities and reward.
             </p>
           </div>
 
@@ -261,11 +261,12 @@ function ApplyForm({ address }: { address: string }) {
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight">Register your business</h1>
         <p className="mt-1 text-sm text-mist-500">
-          Signing in as{" "}
+          {name.trim() ? `Set up ${name.trim()} on Ubu-Tangaza. ` : "Set up your business on Ubu-Tangaza. "}
+          This account will approve submitted activities.
+          {" "}
           <code className="tabular text-mist-300">
             {address.slice(0, 6)}…{address.slice(-4)}
           </code>{" "}
-          — this account will approve activities.
         </p>
       </div>
 
@@ -321,6 +322,31 @@ function ApplyForm({ address }: { address: string }) {
       </Field>
 
       {locationType ? (
+        <section className="overflow-hidden rounded-2xl border border-gold-line/35 bg-gold/5">
+          <div className="flex items-center gap-3 border-b border-gold-line/20 px-4 py-3">
+            <span className="grid size-10 place-items-center rounded-xl bg-gold/15 text-lg" aria-hidden>
+              {locationType === "online" ? "🌐" : locationType === "physical" ? "📍" : "🏪"}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate font-semibold">{name.trim() || "Your business"}</p>
+              <p className="text-xs text-mist-400">
+                {LOCATION_TYPES.find((item) => item.id === locationType)?.hint}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs text-mist-400">
+            <span className="rounded-full border border-ink-600 px-2.5 py-1">Business profile</span>
+            <span aria-hidden className="text-gold-text">→</span>
+            <span className="rounded-full border border-ink-600 px-2.5 py-1">Campaign</span>
+            <span aria-hidden className="text-gold-text">→</span>
+            <span className="rounded-full border border-ink-600 px-2.5 py-1">Customer activity</span>
+            <span aria-hidden className="text-gold-text">→</span>
+            <span className="rounded-full border border-ink-600 px-2.5 py-1">Reward</span>
+          </div>
+        </section>
+      ) : null}
+
+      {locationType ? (
         <Field label={locationType === "online" ? "Website or shop link" : "Address"}>
           <input
             required
@@ -374,14 +400,14 @@ function ApplyForm({ address }: { address: string }) {
         </div>
       </Field>
 
-      <Field label="What you'll give the community">
+      <Field label={name.trim() ? `What ${name.trim()} will give` : "What your business will give"}>
         <textarea
           required
           rows={5}
           maxLength={2000}
           value={pledge}
           onChange={(e) => setPledge(e.target.value)}
-          placeholder="e.g. Refer 5 friends → 500 KSh airtime. Post 3 times → a café voucher. Reach 10 approved activities → 10% off anything. Rewards can be cash or not, in any currency you choose."
+          placeholder="Describe what someone can earn and what they need to do. For example, bring a new customer for a free coffee, or share a post for a discount."
           className="w-full resize-none rounded-xl border border-ink-700 bg-ink-850 px-4 py-3 text-sm outline-none placeholder:text-mist-500 focus:border-crimson-500"
         />
         <p className="mt-2 text-xs text-mist-500">

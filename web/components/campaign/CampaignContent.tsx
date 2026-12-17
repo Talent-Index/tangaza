@@ -40,10 +40,10 @@ export interface Tier {
 }
 
 const STEPS = [
-  { title: "Sign in", body: "Use Google, X or email." },
-  { title: "Take part", body: "Complete one of the activities listed above." },
-  { title: "Submit proof", body: "Send the details requested for that activity." },
-  { title: "Get approved", body: "The business reviews your submission. Each approval counts toward your rewards." },
+  { title: "Join", body: "Sign in with Google, X or email, then join the campaign." },
+  { title: "Take part", body: "" },
+  { title: "Send proof", body: "Share the link, photo or details the activity asks for." },
+  { title: "Hear back", body: "The business reviews your submission. Approved activity brings you closer to a reward." },
 ];
 
 export interface CampaignContentProps {
@@ -113,7 +113,7 @@ export function CampaignContent({
           </h1>
           <p className="mt-4 max-w-xl text-base leading-relaxed text-mist-400 lg:text-lg">
             {c.blurb?.trim() ||
-              `Take part in ${c.title}, share what you did, and the business reviews it. Approved activity counts toward your rewards.`}
+              `Take part in ${c.title} and help ${c.orgName} reach more people. Choose an activity below to get started.`}
           </p>
           {c.offerName ? (
             <p className="mt-3 text-sm font-semibold">
@@ -124,9 +124,9 @@ export function CampaignContent({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-gold-text underline decoration-gold-line/50 underline-offset-4 hover:decoration-current"
                 >
-                  {c.offerName} <Icon name="external-link" className="size-3.5 shrink-0" />
+                  Explore {c.offerName} <Icon name="external-link" className="size-3.5 shrink-0" />
                 </a>
-              ) : c.offerName}
+              ) : <span className="text-mist-400">{c.offerName}</span>}
             </p>
           ) : null}
           <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-mist-400">
@@ -182,7 +182,7 @@ export function CampaignContent({
                 You&rsquo;re in
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-mist-400">
-                Complete an activity and send your proof. Approved activities count toward your rewards.
+                Your support helps {c.orgName} {goal ? "make progress on this campaign." : "grow through real community support."}
               </p>
               <Button href={`/submit?c=${c.slug}`} className="mt-5 w-full">
                 <Icon name="send" /> Submit an activity
@@ -195,7 +195,7 @@ export function CampaignContent({
             <>
               <h2 className={HEADING}>Ready to take part?</h2>
               <p className="mt-2 text-sm leading-relaxed text-mist-400">
-                Join to let the business know you&rsquo;re taking part. Approved activities count toward your rewards.
+                Join to support {c.orgName}{goal ? " and help move this campaign forward." : " and help the business grow."}
               </p>
               <Button onClick={join} disabled={joining || checkingJoined} className="mt-5 w-full">
                 {checkingJoined ? "Checking…" : joining ? "Joining…" : "Join this campaign"}
@@ -311,15 +311,37 @@ export function CampaignContent({
                   </span>
                   <div className="pt-1">
                     <h3 className="font-semibold">{step.title}</h3>
-                    <p className="mt-1 text-sm leading-relaxed text-mist-400">{step.body}</p>
+                    {i === 1 ? (
+                      <div className="mt-3 space-y-3">
+                        {counted.length > 0 ? (
+                          <ul className="grid gap-2 sm:grid-cols-2">
+                            {counted.map((activity) => (
+                              <li key={activity.id} className="flex min-w-0 items-start gap-3 rounded-xl border border-ink-700 bg-ink-850/70 p-3">
+                                <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-gold/15 text-lg">{activity.icon}</span>
+                                <span className="min-w-0">
+                                  <span className="block font-semibold text-mist-100">{activity.label}</span>
+                                  {activity.blurb ? <span className="mt-0.5 block text-xs leading-relaxed text-mist-400">{activity.blurb}</span> : null}
+                                  <span className="mt-2 inline-flex rounded-md bg-ink-700/60 px-2 py-1 text-[11px] text-mist-300">Counts ×{activity.weight}</span>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : engagementsLoading ? (
+                          <p className="rounded-xl border border-ink-700 bg-ink-850 p-3 text-sm text-mist-400">Loading this campaign&rsquo;s activities…</p>
+                        ) : (
+                          <p className="rounded-xl border border-dashed border-ink-600 p-3 text-sm text-mist-400">
+                            {c.blurb?.trim() || `Join ${c.orgName} and help make this campaign happen.`}
+                          </p>
+                        )}
+                        {goal ? <p className="flex items-center gap-2 rounded-xl bg-gold/10 px-3 py-2 text-xs font-medium text-gold-text"><Icon name="target" className="size-4 shrink-0" />{goal}</p> : null}
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-sm leading-relaxed text-mist-400">{step.body}</p>
+                    )}
                   </div>
                 </li>
               ))}
             </ol>
-            <p className="mt-5 flex items-start gap-2 text-sm text-mist-500">
-              <Icon name="clipboard" className="mt-0.5 size-4 shrink-0" />
-              Only submit genuine activities the business can verify.
-            </p>
           </section>
         </div>
       </div>
