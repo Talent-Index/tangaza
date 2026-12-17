@@ -309,8 +309,9 @@ export function CampaignContent({
               return (
                 <li key={t.id}>
                   {canSubmit ? (
-                    <Link href={`/submit?c=${c.slug}`} className={`${cls} hover:border-crimson-500`}>
+                    <Link href={`/submit?c=${c.slug}`} className={`${cls} group transition hover:border-gold-line hover:shadow-sm`}>
                       {body}
+                      <Icon name="chevron-right" className="size-5 shrink-0 self-center text-gold-text transition-transform group-hover:translate-x-1" />
                     </Link>
                   ) : (
                     <div className={cls}>{body}</div>
