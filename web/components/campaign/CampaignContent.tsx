@@ -43,10 +43,10 @@ export interface Tier {
 }
 
 const STEPS = [
-  { title: "Sign in", body: "With Google, X or email. No wallet, seed phrase or fees." },
-  { title: "Take part", body: "Do one of the actions above for the business." },
-  { title: "Submit proof", body: "Add a link, a screenshot or a photo of what you did." },
-  { title: "Get approved", body: "The business reviews it. Approved activity counts toward your rewards." },
+  { title: "Sign in", body: "Use Google, X or email." },
+  { title: "Take part", body: "Complete one of the activities listed above." },
+  { title: "Submit proof", body: "Send the details requested for that activity." },
+  { title: "Get approved", body: "The business reviews your submission. Each approval counts toward your rewards." },
 ];
 
 export interface CampaignContentProps {
