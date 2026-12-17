@@ -102,11 +102,9 @@ export function CampaignShareCard({
 
   return (
     <Card className="border-crimson-500/30 bg-crimson-500/5">
-      <p className="text-sm font-semibold">Share this link with who you are referring</p>
-      <p className="mt-1 text-xs leading-relaxed text-mist-500">
-        This is your personal short link (<span className="tabular text-mist-400">/s/…</span>
-        ). When they open it and join, clicks and joins count as yours — you do not type a
-        referral code on Submit.
+      <p className="font-bold">Your referral link</p>
+      <p className="mt-1 text-sm leading-relaxed text-mist-400">
+        Share this link with friends to track clicks and joins. No referral code needed.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <code className="tabular min-w-0 flex-1 truncate rounded-lg border border-ink-700 bg-ink-850 px-2 py-1.5 text-xs text-mist-300">
@@ -155,7 +153,7 @@ export function ReferralShareGuide({
         <Card className="bg-ink-850/60">
           <p className="text-sm text-mist-400">
             Open a campaign under <span className="text-mist-300">Happening now</span>,
-            join it, then use <span className="text-mist-300">Share this link</span> to
+            join it, then use <span className="text-mist-300">Your referral link</span> to
             send your personal link to who you are referring.
           </p>
           <Button href="/" variant="ghost" className="mt-3 w-full sm:w-auto">
