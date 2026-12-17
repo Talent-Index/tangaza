@@ -187,7 +187,7 @@ export function CampaignContent({
       </header>
 
       {/* ------------------------------------------------------------- sidebar */}
-      <aside className="min-w-0 space-y-4 lg:col-start-2 lg:row-span-5 lg:row-start-1 lg:self-start lg:sticky lg:top-6">
+      <aside className="min-w-0 space-y-4 lg:col-start-2 lg:row-span-4 lg:row-start-1 lg:self-start lg:sticky lg:top-6">
         <section id="take-part" className={`${PANEL} scroll-mt-6 p-6`}>
           <p className={`${MONO} text-crimson-500`}>Your next step</p>
 
@@ -377,16 +377,9 @@ export function CampaignContent({
             </li>
           ))}
         </ol>
-      </section>
-
-      {/* ----------------------------------------------------------------- note */}
-      <section className={`${PANEL} min-w-0 p-6 lg:col-start-1`}>
-        <p className="flex items-center gap-2 font-semibold">
-          <Icon name="clipboard" className="size-4 text-crimson-500" /> Reviewed with care
-        </p>
-        <p className="mt-2 text-sm leading-relaxed text-mist-400">
-          Submitted activity is reviewed by the business. Rewards become eligible only after valid
-          activity is approved. Share only genuine, verifiable activity.
+        <p className="mt-5 flex items-start gap-2 text-sm text-mist-500">
+          <Icon name="clipboard" className="mt-0.5 size-4 shrink-0" />
+          Only submit genuine activities the business can verify.
         </p>
       </section>
     </div>
