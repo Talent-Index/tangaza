@@ -159,28 +159,7 @@ export function CampaignContent({
           </span>
         </div>
 
-        {c.coverUrl ? (
-          <div className="mt-8 overflow-hidden border border-ink-700 bg-ink-900 light:rounded-xl">
-            {/*
-             * A plain <img>, not next/image: a cover can be a pasted link from any host.
-             * It is the largest thing on a phone screen, so the browser is told to fetch
-             * it first. Its real size is not stored anywhere, so width/height are only a
-             * typical cover shape (16:9): the browser holds that much room while the file
-             * loads, then uses the picture's own shape, so the text below barely moves.
-             * The classes still decide the size on screen.
-             */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={c.coverUrl}
-              alt={`${c.title} — ${c.orgName}`}
-              width={1600}
-              height={900}
-              fetchPriority="high"
-              decoding="async"
-              className="mx-auto h-auto max-h-[34rem] w-full object-contain"
-            />
-          </div>
-        ) : null}
+        {c.coverUrl ? <CampaignCover src={c.coverUrl} title={c.title} /> : null}
       </header>
 
       {/* ------------------------------------------------------------- sidebar */}
@@ -360,6 +339,30 @@ export function CampaignContent({
         </a>
         <ShareLink slug={c.slug} />
       </footer>
+    </div>
+  );
+}
+
+function CampaignCover({ src, title }: { src: string; title: string }) {
+  // This bundled banner has a square edition without the wide side margins.
+  const square = src === "/images/campaigns/pdf-color-game.jpg";
+  return (
+    <div className="relative isolate flex min-w-0 justify-center px-4 py-2 md:px-2">
+      <div aria-hidden className="absolute inset-0 -z-10 bg-[radial-gradient(var(--color-gold-line)_1px,transparent_1px)] bg-size-[14px_14px] opacity-35 mask-radial-at-center mask-radial-from-50% mask-radial-to-75%" />
+      <div className="relative max-w-full rotate-2 rounded-2xl bg-white p-2 shadow-[0_12px_30px_-12px_rgb(60_36_6/0.35)]">
+        <span aria-hidden className="absolute -top-2 left-1/2 h-6 w-24 -translate-x-1/2 -rotate-6 bg-gold/65" />
+        {/* Businesses can supply images from any host. Keep the full artwork visible. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={square ? "/images/campaigns/pdf-color-game-square.jpg" : src}
+          alt={title}
+          width={square ? 1200 : 1600}
+          height={square ? 1200 : 900}
+          fetchPriority="high"
+          decoding="async"
+          className="h-auto max-h-60 w-auto max-w-full rounded-lg object-contain sm:max-h-72 lg:max-h-80"
+        />
+      </div>
     </div>
   );
 }
