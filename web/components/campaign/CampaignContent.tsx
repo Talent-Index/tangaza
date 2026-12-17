@@ -426,9 +426,9 @@ function ShareLink({ slug }: { slug: string }) {
           error("Could not copy the campaign link");
         }
       }}
-      className="mt-5 text-xs font-semibold text-crimson-500 underline underline-offset-4 transition hover:text-crimson-400"
+      className="min-h-11 font-semibold text-gold-text underline underline-offset-4"
     >
-      Copy campaign link
+      Copy public campaign link
     </button>
   );
 }
