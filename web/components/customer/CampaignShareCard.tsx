@@ -57,7 +57,7 @@ export function CampaignShareCard({
 
   if (!link) {
     return (
-      <Card className="border-crimson-500/30 bg-crimson-500/5">
+      <div role="status">
         {failed ? (
           <>
             <p className="text-sm font-semibold">Your personal link didn&rsquo;t load</p>
@@ -78,7 +78,7 @@ export function CampaignShareCard({
             <Spinner className="size-4" /> Getting your personal link…
           </p>
         )}
-      </Card>
+      </div>
     );
   }
 
