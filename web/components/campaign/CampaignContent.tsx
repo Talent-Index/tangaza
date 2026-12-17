@@ -98,20 +98,16 @@ export function CampaignContent({
     <div className="animate-rise grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_22rem]">
       {/* ----------------------------------------------------------------- hero */}
       <header className="min-w-0 lg:col-start-1 lg:row-start-1">
-        <div className={c.orgLogoUrl ? "flex items-start gap-4 sm:gap-5" : undefined}>
-          {c.orgLogoUrl ? (
-            <BusinessLogo
-              src={c.orgLogoUrl}
-              className="mt-0.5 size-14 shrink-0 rounded-xl border border-ink-600 bg-white object-cover sm:size-[4.5rem]"
-            />
-          ) : null}
-          <div className={c.orgLogoUrl ? "min-w-0 flex-1" : undefined}>
-            <div className="flex flex-wrap items-center gap-3">
-              <p className={`${MONO} text-crimson-500`}>Campaign · {c.orgName}</p>
-              <Pill tone={closed || upcoming ? "neutral" : "good"}>
-                <span className="size-1.5 rounded-full bg-current" />
-                {closed ? "Closed" : upcoming ? "Upcoming" : "Live"}
-              </Pill>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <Pill tone={closed || upcoming ? "neutral" : "good"}>
+              <span className="size-1.5 rounded-full bg-current" />
+              {closed ? "Closed" : upcoming ? "Upcoming" : "Live"}
+            </Pill>
+            <div className="flex min-w-0 items-center gap-2">
+              <BusinessLogo src={c.orgLogoUrl} className="size-8 shrink-0 rounded-full border border-ink-600 bg-white object-cover" />
+              <p className="font-mono text-xs uppercase tracking-[0.13em] text-gold-text">{c.orgName}</p>
+            </div>
               {!address && !closed ? (
                 <a
                   href="#take-part"
@@ -120,16 +116,14 @@ export function CampaignContent({
                   Sign in to take part
                 </a>
               ) : null}
-            </div>
-
-            <h1 className="mt-5 font-serif text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
-              {c.title}
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-relaxed text-mist-400 sm:text-lg">
-              {c.blurb?.trim() ||
-                `Take part in ${c.title}, share what you did, and the business reviews it. Approved activity counts toward your rewards.`}
-            </p>
           </div>
+          <h1 className="mt-5 max-w-[22ch] font-serif text-[2.5rem] leading-[1.05] font-semibold tracking-tight text-balance sm:text-5xl lg:text-[3.75rem]">
+            {c.title}
+          </h1>
+          <p className="mt-4 max-w-xl text-base leading-relaxed text-mist-400 lg:text-lg">
+            {c.blurb?.trim() ||
+              `Take part in ${c.title}, share what you did, and the business reviews it. Approved activity counts toward your rewards.`}
+          </p>
         </div>
 
         {goalSentence(c, c.orgName) ? (
@@ -244,7 +238,6 @@ export function CampaignContent({
         <section className={`${PANEL} p-6`}>
           <h2 className="font-bold">Campaign details</h2>
           <dl className="mt-4 space-y-4 text-sm">
-            <Detail label="Business" value={c.orgName} />
             <Detail
               label="Runs"
               value={c.endsAt ? `${fmt(c.startsAt)} → ${fmt(c.endsAt)}` : `From ${fmt(c.startsAt)}, no end date`}
