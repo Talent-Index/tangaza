@@ -114,11 +114,16 @@ export function CampaignShareCard({
           Share link
         </Button>
       </div>
-      <p className="mt-2 text-[11px] text-mist-500">
-        <span className="tabular text-mist-400">{link.clickCount}</span> click
-        {link.clickCount === 1 ? "" : "s"} ·{" "}
-        <span className="tabular text-mist-400">{link.joinCount}</span> joined through you
-      </p>
+      <dl className="mt-4 grid grid-cols-2 divide-x divide-ink-700 text-center">
+        <div>
+          <dt className="text-xs text-mist-400">Link clicks</dt>
+          <dd className="tabular text-xl font-bold">{link.clickCount}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-mist-400">Joined through you</dt>
+          <dd className="tabular text-xl font-bold">{link.joinCount}</dd>
+        </div>
+      </dl>
     </Card>
   );
 }
