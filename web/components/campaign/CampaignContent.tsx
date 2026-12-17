@@ -332,18 +332,18 @@ export function CampaignContent({
             recorded, so nothing you do is lost.
           </p>
         ) : (
-          <ul className={`${PANEL} mt-5 divide-y divide-ink-700`}>
+          <ul className="mt-4 space-y-3">
             {tiers.map((t) => {
               const reward = t.amount != null || t.rewardKind ? formatReward(t) : null;
               const requirement = t.engagementTypeId
                 ? `After ${t.targetCount} × ${typeLabel(t.engagementTypeId)}`
                 : `After ${t.thresholdWeight} approved ${t.thresholdWeight === 1 ? "activity" : "activities"}`;
               return (
-                <li key={t.id} className="flex items-start gap-4 p-5">
-                  <span className="grid size-10 shrink-0 place-items-center bg-ink-700 text-lg light:rounded-lg">
-                    {t.icon}
+                <li key={t.id} className="flex overflow-hidden rounded-2xl border border-gold-line/40 bg-gold/5">
+                  <span aria-hidden className="grid w-16 shrink-0 place-items-center border-r border-dashed border-gold-line/50 bg-gold/15 text-3xl sm:w-24 sm:text-4xl">
+                    {t.icon || <Icon name="gift" className="size-7 text-gold-text" />}
                   </span>
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 p-4 sm:p-5">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <h3 className="font-bold sm:text-lg">{t.name}</h3>
                       {reward ? <Pill tone="good">{reward}</Pill> : null}
