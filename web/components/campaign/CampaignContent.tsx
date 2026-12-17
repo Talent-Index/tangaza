@@ -7,7 +7,7 @@ import { SignIn } from "@/components/customer/SignIn";
 import { GoalProgress } from "@/components/goal/GoalProgress";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/toast";
-import { ErrorNote, Pill } from "@/components/ui";
+import { Button, ErrorNote, Pill } from "@/components/ui";
 import { addressUrl } from "@/lib/chain";
 import { CONTRACT_ADDRESS } from "@/lib/client";
 import { goalSentence, isCampaignPast, isCampaignUpcoming } from "@/lib/campaigns";
@@ -193,13 +193,11 @@ export function CampaignContent({
 
           {closed ? (
             <>
-              <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">Closed.</h2>
-              <p className="mt-3 text-sm leading-relaxed text-mist-400">
-                This campaign has ended. Anything you already submitted still counts.
+              <h2 className={HEADING}>Campaign closed</h2>
+              <p className="mt-2 text-sm leading-relaxed text-mist-400">
+                Anything you already submitted still counts.
               </p>
-              <Link href="/campaigns" className={`${BTN} mt-5 w-full`}>
-                Find another campaign
-              </Link>
+              <Button href="/campaigns" className="mt-5 w-full">Find another campaign</Button>
             </>
           ) : !address ? (
             <>
