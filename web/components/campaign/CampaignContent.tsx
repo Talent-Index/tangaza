@@ -325,10 +325,9 @@ export function CampaignContent({
 
       {/* ------------------------------------------------------------ what you earn */}
       <section className="min-w-0 lg:col-start-1">
-        <p className={`${MONO} text-crimson-500`}>What you can earn</p>
-        <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight">Rewards from {c.orgName}</h2>
+        <h2 className={HEADING}>What you can earn</h2>
         {tiers === null ? null : tiers.length === 0 ? (
-          <p className={`${PANEL} mt-5 p-5 text-sm leading-relaxed text-mist-400`}>
+          <p className={`${PANEL} mt-4 p-5 text-sm leading-relaxed text-mist-400`}>
             {c.orgName} hasn&rsquo;t published its rewards yet. Everything they approve is still
             recorded, so nothing you do is lost.
           </p>
