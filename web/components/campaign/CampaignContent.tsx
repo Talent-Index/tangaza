@@ -284,11 +284,11 @@ export function CampaignContent({
       <section className="min-w-0 lg:col-start-1">
         <h2 className={HEADING}>Ways to take part</h2>
         {counted.length === 0 ? (
-          <p className={`${PANEL} mt-5 p-5 text-sm text-mist-500`}>
+          <p className={`${PANEL} mt-4 p-5 text-sm text-mist-500`}>
             {engagementsLoading ? "Loading…" : "The business hasn’t set what counts yet. Check back soon."}
           </p>
         ) : (
-          <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+          <ul className="mt-4 space-y-3">
             {counted.map((t) => {
               const proof = PROOF_KINDS.find((p) => p.id === t.proofKind)?.label;
               const body = (
@@ -306,7 +306,7 @@ export function CampaignContent({
                   </span>
                 </>
               );
-              const cls = `${PANEL} flex gap-4 p-5 transition`;
+              const cls = `${PANEL} flex items-start gap-3 p-4 sm:gap-4 sm:p-5`;
               return (
                 <li key={t.id}>
                   {canSubmit ? (
